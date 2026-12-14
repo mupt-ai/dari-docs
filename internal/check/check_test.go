@@ -20,19 +20,18 @@ import (
 // fakeSelfBench serves the SelfBench routes a check uses, with three approved tasks: t1 and t2
 // build with both versions of the docs; t3's build fails after the change.
 type fakeSelfBench struct {
-	mu           sync.Mutex
-	envs         []selfbench.Environment
-	reads        map[int64]int
-	created      []map[string]any
-	comparisons  map[string]map[string]any
-	comparePosts int
-	polls        int
+	mu          sync.Mutex
+	envs        []selfbench.Environment
+	reads       map[int64]int
+	created     []map[string]any
+	batches     map[string]map[string]any
+	resumePosts int
 	// passes says whether a task passes on a side: "before:t1".
 	passes map[string]bool
 }
 
 func newFake() *fakeSelfBench {
-	return &fakeSelfBench{reads: map[int64]int{}, comparisons: map[string]map[string]any{}, passes: map[string]bool{
+	return &fakeSelfBench{reads: map[int64]int{}, batches: map[string]map[string]any{}, passes: map[string]bool{
 		"before:t1": true, "after:t1": false, // the change broke t1
 		"before:t2": false, "after:t2": true, // and fixed t2
 	}}
@@ -82,28 +81,39 @@ func (f *fakeSelfBench) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				t3)
 		}
 		send(map[string]any{"environment": e, "tasks": tasks})
-	case path == "/evaluations/comparisons" && r.Method == "POST":
-		f.comparePosts++
+	case path == "/evaluations/batches" && r.Method == "POST":
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		id := body["id"].(string)
-		if _, ok := f.comparisons[id]; ok {
+		if _, ok := f.batches[id]; ok {
 			w.WriteHeader(400)
-			send(map[string]any{"error": "comparison exists"})
+			send(map[string]any{"error": "batch exists"})
 			return
 		}
-		f.comparisons[id] = body
+		f.batches[id] = body
+		w.WriteHeader(202)
+		send(f.progress(id, "pending"))
+	case strings.HasPrefix(path, "/evaluations/batches/") && strings.HasSuffix(path, "/resume") && r.Method == "POST":
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/evaluations/batches/"), "/resume")
+		if _, ok := f.batches[id]; !ok {
+			w.WriteHeader(404)
+			return
+		}
+		f.resumePosts++
 		w.WriteHeader(202)
 		send(f.progress(id, "running"))
-	case strings.HasPrefix(path, "/evaluations/comparisons/") && r.Method == "GET":
-		id := strings.TrimPrefix(path, "/evaluations/comparisons/")
-		if _, ok := f.comparisons[id]; !ok {
+	case strings.HasPrefix(path, "/evaluations/batches/") && r.Method == "GET":
+		id := strings.TrimPrefix(path, "/evaluations/batches/")
+		if _, ok := f.batches[id]; !ok {
 			w.WriteHeader(404)
-			send(map[string]any{"error": "Comparison not found"})
+			send(map[string]any{"error": "Batch not found"})
 			return
 		}
-		f.polls++
-		send(f.progress(id, "completed"))
+		status := "pending"
+		if f.resumePosts > 0 {
+			status = "completed"
+		}
+		send(f.progress(id, status))
 	case strings.HasPrefix(path, "/evaluations/") && r.Method == "GET":
 		side := strings.TrimPrefix(path, "/evaluations/eval-")
 		env := f.envs[0]
@@ -154,7 +164,9 @@ func TestCheckComparesTheTwoVersionsOfTheDocs(t *testing.T) {
 	defer server.Close()
 	api := &selfbench.Client{BaseURL: server.URL, APIKey: "key", Org: "acme"}
 
-	result, err := Run(context.Background(), api, options())
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	result, err := Run(ctx, api, options())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,12 +174,15 @@ func TestCheckComparesTheTwoVersionsOfTheDocs(t *testing.T) {
 	if len(fake.created) != 2 {
 		t.Fatalf("created %d repo ablations, want one per side", len(fake.created))
 	}
-	if len(fake.comparisons) != 1 {
-		t.Fatalf("started %d comparisons", len(fake.comparisons))
+	if len(fake.batches) != 1 {
+		t.Fatalf("started %d batches", len(fake.batches))
 	}
 	var body map[string]any
-	for _, b := range fake.comparisons {
+	for _, b := range fake.batches {
 		body = b
+	}
+	if _, exists := body["source"]; exists {
+		t.Error("batch request has a source unsupported by SelfBench")
 	}
 	if body["baseline"] != false {
 		t.Errorf("baseline = %v: the tasks as authored run neither version of the docs", body["baseline"])
@@ -198,12 +213,12 @@ func TestCheckComparesTheTwoVersionsOfTheDocs(t *testing.T) {
 		}
 	}
 
-	// A rerun of the same check reuses both builds and the finished comparison.
+	// A rerun of the same check reuses both builds and the finished batch.
 	if _, err := Run(context.Background(), api, options()); err != nil {
 		t.Fatal(err)
 	}
-	if len(fake.created) != 2 || len(fake.comparisons) != 1 {
-		t.Errorf("rerun created %d ablations and %d comparisons, want none new", len(fake.created)-2, len(fake.comparisons)-1)
+	if len(fake.created) != 2 || len(fake.batches) != 1 || fake.resumePosts != 1 {
+		t.Errorf("expected two builds and one batch submitted once, got %d ablations, %d batches, %d resume calls", len(fake.created), len(fake.batches), fake.resumePosts)
 	}
 }
 

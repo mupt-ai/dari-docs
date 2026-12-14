@@ -76,7 +76,7 @@ The next pull request that changes docs gets a comment.
 3. **Run** a comparison: each model on each task that built in both versions, under both. The tasks as originally authored aren't run.
 4. **Report** in one comment, updated as the check goes: building, trials finished, then the result.
 
-Pushing again reuses builds for docs that didn't change and stops the previous push's comparison. Rerunning a job on the same commit reads the finished comparison instead of running it again. Closing the pull request stops its comparison and deletes its ablations.
+Pushing again reuses builds for docs that didn't change and stops the previous push's SelfBench batch. Rerunning a job on the same commit reads the finished batch instead of running it again. Closing the pull request stops its batch and deletes its ablations.
 
 A pull request that changes code and docs is checked on its docs alone: tasks keep their own code.
 
@@ -98,7 +98,7 @@ Checks run the tasks listed in `tasks` in the config, once they're approved. Wit
 | --- | --- |
 | `dari-docs init` | Writes the config and workflow |
 | `dari-docs check` | Runs a check. In a pull request job it reads the pull request from the event; elsewhere, `--base` and `--head` (default `origin/main` and `HEAD`). `--dry-run` prints the changed docs and both ablation scripts without calling SelfBench |
-| `dari-docs cleanup --pr N` | Stops a pull request's comparison and deletes its ablations |
+| `dari-docs cleanup --pr N` | Stops a pull request's batch and deletes its ablations |
 | `dari-docs tasks list` · `tasks add` | See [Tasks](#tasks) |
 
 ## Cost and limits

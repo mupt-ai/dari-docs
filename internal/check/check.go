@@ -26,9 +26,9 @@ type API interface {
 	Environments(ctx context.Context, repo string) ([]selfbench.Environment, error)
 	CreateEnvironment(ctx context.Context, repo, name, script string, generation json.RawMessage) (selfbench.Environment, error)
 	Environment(ctx context.Context, repo string, id int64) (selfbench.Environment, []selfbench.EnvironmentTask, error)
-	StartComparison(ctx context.Context, repo string, req selfbench.ComparisonRequest) (selfbench.Comparison, error)
-	Comparison(ctx context.Context, repo, id string) (selfbench.Comparison, error)
-	ResumeComparison(ctx context.Context, repo, id string) (selfbench.Comparison, error)
+	StartBatch(ctx context.Context, repo string, req selfbench.BatchRequest) (selfbench.Batch, error)
+	Batch(ctx context.Context, repo, id string) (selfbench.Batch, error)
+	ResumeBatch(ctx context.Context, repo, id string) (selfbench.Batch, error)
 	Evaluation(ctx context.Context, repo, id string) (selfbench.Evaluation, error)
 }
 
@@ -45,7 +45,7 @@ type Progress struct {
 	Stage        Stage
 	Before       selfbench.Environment
 	After        selfbench.Environment
-	Comparison   *selfbench.Comparison
+	Batch        *selfbench.Batch
 	Tasks        int
 	Environments []string
 }
@@ -56,7 +56,7 @@ type Options struct {
 	PR     int
 	Config config.Config
 	Change docsdiff.Change
-	// Fresh starts a new comparison even when this exact check already ran.
+	// Fresh starts a new batch even when this exact check already ran.
 	Fresh bool
 	// Poll is how long to wait between reads of SelfBench.
 	Poll       time.Duration
@@ -67,10 +67,10 @@ type Options struct {
 
 // Result is a finished check.
 type Result struct {
-	Report       report.Report
-	ComparisonID string
-	Before       selfbench.Environment
-	After        selfbench.Environment
+	Report report.Report
+	Batch  selfbench.Batch
+	Before selfbench.Environment
+	After  selfbench.Environment
 }
 
 // Side names, as they appear in environment names and conditions.
@@ -136,39 +136,49 @@ func Run(ctx context.Context, api API, o Options) (Result, error) {
 		return Result{Report: r, Before: before, After: after}, fmt.Errorf("no task built with both versions of the docs (%d failed); see %q and %q in SelfBench", len(unbuilt), before.Name, after.Name)
 	}
 
-	req := comparisonRequest(o, tasks, before.ID, after.ID, beforeScript, afterScript)
-	o.Log("starting comparison %s on %d tasks", req.ID, len(tasks))
-	comparison, err := api.StartComparison(ctx, o.Repo, req)
+	req := batchRequest(o, tasks, before.ID, after.ID, beforeScript, afterScript)
+	o.Log("starting batch %s on %d tasks", req.ID, len(tasks))
+	batch, err := api.StartBatch(ctx, o.Repo, req)
 	if err != nil {
-		return Result{}, fmt.Errorf("starting the comparison: %w", err)
+		return Result{}, fmt.Errorf("starting the batch: %w", err)
 	}
-	progress(Progress{Stage: StageRunning, Before: before, After: after, Comparison: &comparison, Tasks: len(tasks)})
-	for !comparison.Done() {
-		if comparison.SubmissionError != "" {
-			o.Log("resuming comparison: %s", comparison.SubmissionError)
-			if resumed, err := api.ResumeComparison(ctx, o.Repo, comparison.ID); err == nil {
-				comparison = resumed
+	progress(Progress{Stage: StageRunning, Before: before, After: after, Batch: &batch, Tasks: len(tasks)})
+	needsSubmission := batch.NeedsSubmission()
+	for !batch.Done() {
+		if needsSubmission {
+			o.Log("resuming unconfirmed submissions in batch %s", batch.ID)
+			resumed, err := api.ResumeBatch(ctx, o.Repo, batch.ID)
+			if err != nil {
+				o.Log("resuming batch: %v", err)
+			} else {
+				batch = resumed
+				needsSubmission = batch.NeedsSubmission()
+				if batch.Done() {
+					break
+				}
 			}
 		}
 		if err := o.Sleep(ctx, o.Poll); err != nil {
-			return Result{ComparisonID: comparison.ID}, fmt.Errorf("waiting for comparison %s: %w", comparison.ID, err)
+			return Result{Batch: batch}, fmt.Errorf("waiting for batch %s: %w", batch.ID, err)
 		}
-		next, err := api.Comparison(ctx, o.Repo, comparison.ID)
+		next, err := api.Batch(ctx, o.Repo, batch.ID)
 		if err != nil {
-			o.Log("reading comparison: %v", err)
+			o.Log("reading batch: %v", err)
 			continue
 		}
-		if changed(comparison, next) {
-			progress(Progress{Stage: StageRunning, Before: before, After: after, Comparison: &next, Tasks: len(tasks)})
+		if changed(batch, next) {
+			progress(Progress{Stage: StageRunning, Before: before, After: after, Batch: &next, Tasks: len(tasks)})
 		}
-		comparison = next
+		batch = next
+		// GET reports pending runs, but only the submission endpoints return submissionError.
+		needsSubmission = needsSubmission || batch.NeedsSubmission()
 	}
 
 	var evaluations []selfbench.Evaluation
-	for _, run := range comparison.Runs {
+	for _, run := range batch.Runs {
 		e, err := api.Evaluation(ctx, o.Repo, run.ID)
 		if err != nil {
-			return Result{ComparisonID: comparison.ID}, fmt.Errorf("reading evaluation %s: %w", run.ID, err)
+			return Result{Batch: batch}, fmt.Errorf("reading evaluation %s: %w", run.ID, err)
 		}
 		if e.Condition == nil && run.Condition != "" {
 			e.Condition = &selfbench.RunCondition{Name: run.Condition}
@@ -198,7 +208,7 @@ func Run(ctx context.Context, api API, o Options) (Result, error) {
 	}
 	r := report.Build(tasks, evaluations, sideOf)
 	r.Unbuilt = unbuilt
-	return Result{Report: r, ComparisonID: comparison.ID, Before: before, After: after}, nil
+	return Result{Report: r, Batch: batch, Before: before, After: after}, nil
 }
 
 // ensureEnvironment reuses the repo ablation that already makes this exact change, or creates it.
@@ -304,10 +314,10 @@ func reason(t selfbench.EnvironmentTask) string {
 
 func conditionName(side string) string { return "Docs " + side }
 
-func comparisonRequest(o Options, tasks []selfbench.TaskRef, beforeID, afterID int64, beforeScript, afterScript string) selfbench.ComparisonRequest {
-	models := make([]selfbench.ComparisonModel, 0, len(o.Config.Models))
+func batchRequest(o Options, tasks []selfbench.TaskRef, beforeID, afterID int64, beforeScript, afterScript string) selfbench.BatchRequest {
+	models := make([]selfbench.BatchModel, 0, len(o.Config.Models))
 	for _, m := range o.Config.Models {
-		models = append(models, selfbench.ComparisonModel{
+		models = append(models, selfbench.BatchModel{
 			CatalogID:    m.CatalogID,
 			CredentialID: m.CredentialID,
 			Harnesses:    m.Harnesses,
@@ -315,7 +325,7 @@ func comparisonRequest(o Options, tasks []selfbench.TaskRef, beforeID, afterID i
 		})
 	}
 	noBaseline := false
-	req := selfbench.ComparisonRequest{
+	req := selfbench.BatchRequest{
 		Models:              models,
 		Sandbox:             o.Config.Sandbox,
 		SandboxCredentialID: o.Config.SandboxCredentialID,
@@ -339,7 +349,7 @@ func comparisonRequest(o Options, tasks []selfbench.TaskRef, beforeID, afterID i
 	return req
 }
 
-// uuidFrom is a version 5 style UUID from a seed, so the same check names the same comparison and a
+// uuidFrom is a version 5 style UUID from a seed, so the same check names the same batch and a
 // rerun never starts it twice.
 func uuidFrom(seed string) string {
 	sum := sha256.Sum256([]byte(seed))
@@ -350,7 +360,7 @@ func uuidFrom(seed string) string {
 	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
 }
 
-func changed(a, b selfbench.Comparison) bool {
+func changed(a, b selfbench.Batch) bool {
 	if len(a.Runs) != len(b.Runs) {
 		return true
 	}
@@ -382,7 +392,7 @@ func RunningMarkdown(p Progress, footer string) string {
 		fmt.Fprintf(&b, "SelfBench is building each approved task twice: with the changed docs as they were (%s) and as this pull request has them (%s).\n\n", code(p.Before.Name), code(p.After.Name))
 	case StageRunning:
 		b.WriteString("### dari-docs: agents are trying the tasks\n\n")
-		if c := p.Comparison; c != nil {
+		if c := p.Batch; c != nil {
 			done, total := 0, 0
 			for _, r := range c.Runs {
 				done += r.Completed
