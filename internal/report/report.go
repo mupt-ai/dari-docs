@@ -59,6 +59,17 @@ func tally(outcomes map[string]Outcome, tasks []string) (passed, scored int, cos
 	return passed, scored, cost, priced && scored > 0
 }
 
+// pairedTasks excludes unscored and missing trials on either side.
+func (r Row) pairedTasks(tasks []string) []string {
+	var paired []string
+	for _, task := range tasks {
+		if r.Before[task].Scored && r.After[task].Scored {
+			paired = append(paired, task)
+		}
+	}
+	return paired
+}
+
 // Flip is a task whose result changed with the docs.
 type Flip struct {
 	Task  string
@@ -204,23 +215,35 @@ type Context struct {
 // Markdown renders the finished check.
 func (r Report) Markdown(c Context) string {
 	var b strings.Builder
+	paired := 0
+	for _, row := range r.Rows {
+		paired += len(row.pairedTasks(r.Tasks))
+	}
+	expected := len(r.Rows) * len(r.Tasks)
 	verdict := "No change in results"
 	switch {
+	case paired == 0:
+		verdict = "Inconclusive: no scored before/after pairs"
 	case r.Regressed():
 		verdict = "⚠️ The docs change made some tasks fail"
 	case len(r.Flips()) > 0:
 		verdict = "✅ The docs change fixed some tasks"
+	case paired < expected || len(r.Unbuilt) > 0:
+		verdict = "Inconclusive: no changes in the scored pairs, but some results are missing"
 	}
 	fmt.Fprintf(&b, "### dari-docs: %s\n\n", verdict)
-	fmt.Fprintf(&b, "Agents ran %d %s with the docs as they were before this change and as of %s. Only the changed docs differ between the two runs.\n\n", len(r.Tasks), plural(len(r.Tasks), "task", "tasks"), code(short(c.Head)))
+	fmt.Fprintf(&b, "This check compared the docs before the change and as of %s. %d of %d before/after pairs were scored, across %d %s.\n\n", code(short(c.Head)), paired, expected, len(r.Tasks), plural(len(r.Tasks), "task", "tasks"))
 	if len(r.Rows) == 0 {
 		b.WriteString("No trial finished, so there is nothing to compare.\n")
 	} else {
-		b.WriteString("| Model · Harness | Before | After | Change | Cost before → after |\n| --- | --- | --- | --- | --- |\n")
+		b.WriteString("| Model · Harness | Before | After | Change (paired) | Cost before → after |\n| --- | --- | --- | --- | --- |\n")
 		for _, row := range r.Rows {
 			bp, bs, bc, bpriced := tally(row.Before, r.Tasks)
 			ap, as, ac, apriced := tally(row.After, r.Tasks)
-			fmt.Fprintf(&b, "| %s | %d/%d | %d/%d | %s | %s → %s |\n", row.name(), bp, bs, ap, as, delta(bp, bs, ap, as), usd(bc, bpriced), usd(ac, apriced))
+			matched := row.pairedTasks(r.Tasks)
+			mbp, mbs, _, _ := tally(row.Before, matched)
+			matchedAfter, mas, _, _ := tally(row.After, matched)
+			fmt.Fprintf(&b, "| %s | %d/%d | %d/%d | %s | %s → %s |\n", row.name(), bp, bs, ap, as, delta(mbp, mbs, matchedAfter, mas), usd(bc, bpriced), usd(ac, apriced))
 		}
 		b.WriteString("\n")
 	}
