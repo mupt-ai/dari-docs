@@ -341,11 +341,11 @@ func (c *Client) Tasks(ctx context.Context, repo string) ([]Task, error) {
 	return out.Tasks, err
 }
 
-// ScenarioRequest describes a repository vibe eval: something a reader of the docs should be able to do.
+// ScenarioRequest describes a task in a custom benchmark.
 type ScenarioRequest struct {
 	Title      string          `json:"title"`
 	Scenario   string          `json:"scenario"`
-	Commit     string          `json:"commit"`
+	Greenfield bool            `json:"greenfield,omitempty"`
 	Difficulty string          `json:"difficulty,omitempty"`
 	Generation json.RawMessage `json:"generation,omitempty"`
 }
@@ -361,7 +361,11 @@ func (c *Client) CreateScenario(ctx context.Context, repo string, req ScenarioRe
 
 // WebURL is the app's page for a path under a repository, such as `results`.
 func (c *Client) WebURL(repo, page string) string {
-	return fmt.Sprintf("%s/repos/%s/%s", strings.TrimRight(c.BaseURL, "/"), repo, page)
+	base := strings.TrimRight(c.BaseURL, "/")
+	if slug, custom := strings.CutPrefix(repo, "evals/"); custom {
+		return fmt.Sprintf("%s/custom/%s/%s", base, url.PathEscape(slug), page)
+	}
+	return fmt.Sprintf("%s/repos/%s/%s", base, repo, page)
 }
 
 // Connected reports whether the repository is connected in the client's workspace.

@@ -32,6 +32,7 @@ type Change struct {
 	Before  Snapshot
 	After   Snapshot
 	Skipped []string
+	Context []File // unchanged docs seeded into a custom benchmark on both sides
 }
 
 // Paths are the changed paths, sorted.
@@ -120,6 +121,48 @@ func (g Git) Diff(ctx context.Context, base, head string, pathspecs []string) (C
 		change.After.Files = append(change.After.Files, after)
 	}
 	return change, nil
+}
+
+// AddContext includes unchanged docs when the tasks don't start with the GitHub repository.
+// Paths that changed remain separate so the report still names only the PR's changes.
+func (g Git) AddContext(ctx context.Context, c *Change, pathspecs []string) error {
+	if c.Empty() {
+		return nil
+	}
+	empty, err := g.run(ctx, "hash-object", "-t", "tree", "--stdin")
+	if err != nil {
+		return err
+	}
+	args := append([]string{"diff", "--name-only", "-z", strings.TrimSpace(string(empty)), c.Base, "--"}, pathspecs...)
+	out, err := g.run(ctx, args...)
+	if err != nil {
+		return err
+	}
+	changed := make(map[string]bool)
+	for _, p := range append(c.Paths(), c.Skipped...) {
+		changed[p] = true
+	}
+	for _, p := range strings.Split(string(out), "\x00") {
+		if p == "" || changed[p] {
+			continue
+		}
+		f, ok, err := g.file(ctx, c.Base, p)
+		if err != nil {
+			return err
+		}
+		if ok && !f.Absent {
+			c.Context = append(c.Context, f)
+		}
+	}
+	return nil
+}
+
+// Snapshots returns the two docs payloads, each with any shared context.
+func (c Change) Snapshots() (Snapshot, Snapshot) {
+	before, after := c.Before, c.After
+	before.Files = append(append([]File(nil), before.Files...), c.Context...)
+	after.Files = append(append([]File(nil), after.Files...), c.Context...)
+	return before, after
 }
 
 // file reads path at rev. ok is false for an entry docs checks can't carry, such as a symlink or a

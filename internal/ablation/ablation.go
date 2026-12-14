@@ -59,7 +59,7 @@ func Script(s docsdiff.Snapshot) (string, error) {
 	}
 	script := b.String()
 	if len(script) > MaxScriptBytes {
-		return "", fmt.Errorf("the changed docs come to a %d KB script, past SelfBench's %d KB limit for a repo ablation: narrow `docs` in the config or split the change", len(script)/1024, MaxScriptBytes/1024)
+		return "", fmt.Errorf("the docs snapshot comes to a %d KB script, past SelfBench's %d KB limit for an ablation: narrow `docs` in the config", len(script)/1024, MaxScriptBytes/1024)
 	}
 	return script, nil
 }
@@ -71,12 +71,8 @@ func Hash(script string) string {
 }
 
 // Name is an environment's name for one side of a change: `dari-docs #12 after 1a2b3c4d5e`.
-func Name(pr int, side, script string) string {
-	prefix := "dari-docs"
-	if pr > 0 {
-		prefix = fmt.Sprintf("%s #%d", prefix, pr)
-	}
-	name := fmt.Sprintf("%s %s %s", prefix, side, Hash(script))
+func Name(source string, pr int, side, script string) string {
+	name := fmt.Sprintf("%s%s %s", PRPrefix(source, pr), side, Hash(script))
 	if len(name) > MaxNameLength {
 		name = name[:MaxNameLength]
 	}
@@ -84,7 +80,17 @@ func Name(pr int, side, script string) string {
 }
 
 // PRPrefix is how every environment a pull request's checks made begins.
-func PRPrefix(pr int) string { return fmt.Sprintf("dari-docs #%d ", pr) }
+func PRPrefix(source string, pr int) string {
+	prefix := "dari-docs"
+	if source != "" {
+		// Different repositories can check the same custom benchmark and have the same PR number.
+		prefix += " " + Hash(strings.ToLower(source))
+	}
+	if pr > 0 {
+		prefix += fmt.Sprintf(" #%d", pr)
+	}
+	return prefix + " "
+}
 
 func tarball(files []docsdiff.File) ([]byte, error) {
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })

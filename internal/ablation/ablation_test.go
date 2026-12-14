@@ -79,8 +79,14 @@ func TestSameDocsMakeTheSameScriptAndName(t *testing.T) {
 	if sa != sb {
 		t.Fatal("the same docs at different revisions made different scripts, so reruns would rebuild")
 	}
-	if got := Name(12, "after", sa); !strings.HasPrefix(got, PRPrefix(12)) || len(got) > MaxNameLength {
-		t.Errorf("Name = %q: cleanup finds environments by %q and SelfBench caps names at %d", got, PRPrefix(12), MaxNameLength)
+	for _, source := range []string{"", "acme/sdk"} {
+		got := Name(source, 12, "after", sa)
+		if !strings.HasPrefix(got, PRPrefix(source, 12)) || len(got) > MaxNameLength {
+			t.Errorf("Name = %q: cleanup finds environments by %q and SelfBench caps names at %d", got, PRPrefix(source, 12), MaxNameLength)
+		}
+		if strings.HasPrefix(got, PRPrefix("acme/other", 12)) {
+			t.Errorf("another repo's cleanup would match %q", got)
+		}
 	}
 }
 

@@ -78,6 +78,24 @@ func TestDiffIsExactlyTheBranchsDocsChange(t *testing.T) {
 			t.Errorf("%s: before/after = %v, want %v", after.Path, got, want[after.Path])
 		}
 	}
+
+	// Custom tasks don't contain the repo, so both sides need the unchanged guide too.
+	// The merge base copy, not a newer commit on main, is what both contenders see.
+	if err := (Git{Dir: dir}).AddContext(t.Context(), &change, []string{":(glob)docs/*.md"}); err != nil {
+		t.Fatal(err)
+	}
+	before, after := change.Snapshots()
+	if got := change.Paths(); len(got) != 3 {
+		t.Errorf("shared context leaked into the list of changes: %v", got)
+	}
+	want["docs/main-only.md"] = [2]string{"m1", "m1"}
+	got := map[string][2]string{}
+	for i, file := range after.Files {
+		got[file.Path] = [2]string{content(before.Files[i]), content(file)}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("custom benchmark snapshots = %v, want %v", got, want)
+	}
 }
 
 func content(f File) string {

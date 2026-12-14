@@ -20,6 +20,7 @@ import (
 // fakeSelfBench serves the SelfBench routes a check uses, with three approved tasks: t1 and t2
 // build with both versions of the docs; t3's build fails after the change.
 type fakeSelfBench struct {
+	scope       string
 	mu          sync.Mutex
 	envs        []selfbench.Environment
 	reads       map[int64]int
@@ -44,8 +45,7 @@ func (f *fakeSelfBench) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"no key"}`, 401)
 		return
 	}
-	const repo = "/api/orgs/acme/repos/acme/sdk"
-	path := strings.TrimPrefix(r.URL.Path, repo)
+	path := strings.TrimPrefix(r.URL.Path, "/api/orgs/acme/repos/"+f.scope)
 	send := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 	switch {
 	case path == "/environments" && r.Method == "GET":
@@ -159,14 +159,26 @@ func options() Options {
 }
 
 func TestCheckComparesTheTwoVersionsOfTheDocs(t *testing.T) {
+	for _, target := range []struct{ benchmark, scope string }{{"", "acme/sdk"}, {"sdk-docs", "evals/sdk-docs"}} {
+		t.Run(target.scope, func(t *testing.T) {
+			opts := options()
+			opts.Config.Benchmark = target.benchmark
+			assertComparison(t, opts, target.scope)
+		})
+	}
+}
+
+func assertComparison(t *testing.T, opts Options, scope string) {
+	t.Helper()
 	fake := newFake()
+	fake.scope = scope
 	server := httptest.NewServer(fake)
 	defer server.Close()
 	api := &selfbench.Client{BaseURL: server.URL, APIKey: "key", Org: "acme"}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	result, err := Run(ctx, api, options())
+	result, err := Run(ctx, api, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +226,7 @@ func TestCheckComparesTheTwoVersionsOfTheDocs(t *testing.T) {
 	}
 
 	// A rerun of the same check reuses both builds and the finished batch.
-	if _, err := Run(context.Background(), api, options()); err != nil {
+	if _, err := Run(ctx, api, opts); err != nil {
 		t.Fatal(err)
 	}
 	if len(fake.created) != 2 || len(fake.batches) != 1 || fake.resumePosts != 1 {

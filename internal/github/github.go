@@ -142,6 +142,7 @@ const Marker = "<!-- dari-docs -->"
 // State is what one run leaves in its comment for the next: the comparison it started.
 type State struct {
 	Comparison string `json:"comparison,omitempty"`
+	Benchmark  string `json:"benchmark,omitempty"`
 }
 
 var stateLine = regexp.MustCompile(`<!-- dari-docs:state (\{.*?\}) -->`)

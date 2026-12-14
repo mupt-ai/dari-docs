@@ -101,22 +101,23 @@ func Run(ctx context.Context, api API, o Options) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(o.Config.TimeoutMinutes)*time.Minute)
 	defer cancel()
 
-	beforeScript, err := ablation.Script(o.Change.Before)
+	beforeDocs, afterDocs := o.Change.Snapshots()
+	beforeScript, err := ablation.Script(beforeDocs)
 	if err != nil {
 		return Result{}, err
 	}
-	afterScript, err := ablation.Script(o.Change.After)
+	afterScript, err := ablation.Script(afterDocs)
 	if err != nil {
 		return Result{}, err
 	}
 	if beforeScript == afterScript {
 		return Result{}, errors.New("the docs are the same before and after the change")
 	}
-	before, err := ensureEnvironment(ctx, api, o, ablation.Name(o.PR, BeforeName, beforeScript), beforeScript)
+	before, err := ensureEnvironment(ctx, api, o, ablation.Name(o.Config.AblationSource(o.Repo), o.PR, BeforeName, beforeScript), beforeScript)
 	if err != nil {
 		return Result{}, err
 	}
-	after, err := ensureEnvironment(ctx, api, o, ablation.Name(o.PR, AfterName, afterScript), afterScript)
+	after, err := ensureEnvironment(ctx, api, o, ablation.Name(o.Config.AblationSource(o.Repo), o.PR, AfterName, afterScript), afterScript)
 	if err != nil {
 		return Result{}, err
 	}
@@ -138,7 +139,8 @@ func Run(ctx context.Context, api API, o Options) (Result, error) {
 
 	req := batchRequest(o, tasks, before.ID, after.ID, beforeScript, afterScript)
 	o.Log("starting batch %s on %d tasks", req.ID, len(tasks))
-	batch, err := api.StartBatch(ctx, o.Repo, req)
+	dataset := o.Config.Dataset(o.Repo)
+	batch, err := api.StartBatch(ctx, dataset, req)
 	if err != nil {
 		return Result{}, fmt.Errorf("starting the batch: %w", err)
 	}
@@ -147,7 +149,7 @@ func Run(ctx context.Context, api API, o Options) (Result, error) {
 	for !batch.Done() {
 		if needsSubmission {
 			o.Log("resuming unconfirmed submissions in batch %s", batch.ID)
-			resumed, err := api.ResumeBatch(ctx, o.Repo, batch.ID)
+			resumed, err := api.ResumeBatch(ctx, dataset, batch.ID)
 			if err != nil {
 				o.Log("resuming batch: %v", err)
 			} else {
@@ -161,7 +163,7 @@ func Run(ctx context.Context, api API, o Options) (Result, error) {
 		if err := o.Sleep(ctx, o.Poll); err != nil {
 			return Result{Batch: batch}, fmt.Errorf("waiting for batch %s: %w", batch.ID, err)
 		}
-		next, err := api.Batch(ctx, o.Repo, batch.ID)
+		next, err := api.Batch(ctx, dataset, batch.ID)
 		if err != nil {
 			o.Log("reading batch: %v", err)
 			continue
@@ -176,7 +178,7 @@ func Run(ctx context.Context, api API, o Options) (Result, error) {
 
 	var evaluations []selfbench.Evaluation
 	for _, run := range batch.Runs {
-		e, err := api.Evaluation(ctx, o.Repo, run.ID)
+		e, err := api.Evaluation(ctx, dataset, run.ID)
 		if err != nil {
 			return Result{Batch: batch}, fmt.Errorf("reading evaluation %s: %w", run.ID, err)
 		}
@@ -213,9 +215,13 @@ func Run(ctx context.Context, api API, o Options) (Result, error) {
 
 // ensureEnvironment reuses the repo ablation that already makes this exact change, or creates it.
 func ensureEnvironment(ctx context.Context, api API, o Options, name, script string) (selfbench.Environment, error) {
-	existing, err := api.Environments(ctx, o.Repo)
+	dataset := o.Config.Dataset(o.Repo)
+	existing, err := api.Environments(ctx, dataset)
 	if err != nil {
 		if selfbench.IsStatus(err, 404) {
+			if o.Config.Benchmark != "" {
+				return selfbench.Environment{}, fmt.Errorf("custom benchmark %q was not found in the SelfBench workspace: create it under Harbor Benchmarks → Custom Benchmarks (%w)", o.Config.Benchmark, err)
+			}
 			return selfbench.Environment{}, fmt.Errorf("%s is not connected to SelfBench workspace: connect it at app.selfbench.dev first (%w)", o.Repo, err)
 		}
 		return selfbench.Environment{}, err
@@ -227,7 +233,7 @@ func ensureEnvironment(ctx context.Context, api API, o Options, name, script str
 		}
 	}
 	o.Log("creating repo ablation %q", name)
-	e, err := api.CreateEnvironment(ctx, o.Repo, name, script, o.Config.Generation)
+	e, err := api.CreateEnvironment(ctx, dataset, name, script, o.Config.Generation)
 	if err != nil {
 		if selfbench.IsStatus(err, 409) {
 			return selfbench.Environment{}, fmt.Errorf("SelfBench has no approved task to check the docs with: add some with `dari-docs tasks add`, approve them in the app, then rerun (%w)", err)
@@ -240,7 +246,7 @@ func ensureEnvironment(ctx context.Context, api API, o Options, name, script str
 // waitBuilt waits until no task in the environment is still building.
 func waitBuilt(ctx context.Context, api API, o Options, e selfbench.Environment) (selfbench.Environment, []selfbench.EnvironmentTask, error) {
 	for {
-		env, tasks, err := api.Environment(ctx, o.Repo, e.ID)
+		env, tasks, err := api.Environment(ctx, o.Config.Dataset(o.Repo), e.ID)
 		if err != nil {
 			o.Log("reading repo ablation %d: %v", e.ID, err)
 		} else if env.Tasks.Checking == 0 && env.Tasks.Total > 0 {
@@ -339,6 +345,9 @@ func batchRequest(o Options, tasks []selfbench.TaskRef, beforeID, afterID int64,
 		Baseline: &noBaseline,
 	}
 	seed := []string{o.Repo, fmt.Sprint(o.PR), ablation.Hash(beforeScript), ablation.Hash(afterScript)}
+	if o.Config.Benchmark != "" {
+		seed = append(seed, o.Config.Dataset(o.Repo))
+	}
 	if b, err := json.Marshal(req); err == nil {
 		seed = append(seed, string(b))
 	}

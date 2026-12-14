@@ -86,10 +86,17 @@ func runCheck(ctx context.Context, o checkOptions) error {
 		return err
 	}
 
-	change, err := docsdiff.Git{Dir: "."}.Diff(ctx, o.Base, o.Head, cfg.Docs)
+	git := docsdiff.Git{Dir: "."}
+	change, err := git.Diff(ctx, o.Base, o.Head, cfg.Docs)
 	if err != nil {
 		return err
 	}
+	if cfg.Benchmark != "" {
+		if err := git.AddContext(ctx, &change, cfg.Docs); err != nil {
+			return fmt.Errorf("reading shared docs for the custom benchmark: %w", err)
+		}
+	}
+	dataset := cfg.Dataset(repo)
 	ctxReport := report.Context{Paths: change.Paths(), Skipped: change.Skipped, Head: change.Head}
 	if o.DryRun {
 		return dryRun(o, cfg, repo, change)
@@ -138,7 +145,10 @@ func runCheck(ctx context.Context, o checkOptions) error {
 	if err != nil {
 		return err
 	}
-	previous := state.Comparison
+	previous := ""
+	if state.Benchmark == cfg.Benchmark {
+		previous = state.Comparison
+	}
 	opts := check.Options{
 		Repo:   repo,
 		PR:     o.PR,
@@ -148,26 +158,26 @@ func runCheck(ctx context.Context, o checkOptions) error {
 		Poll:   o.Poll,
 		Log:    func(format string, args ...any) { fmt.Fprintf(os.Stderr, "dari-docs: "+format+"\n", args...) },
 		OnProgress: func(p check.Progress) {
-			if p.Batch != nil && p.Batch.ID != state.Comparison {
+			if p.Batch != nil && (p.Batch.ID != state.Comparison || state.Benchmark != cfg.Benchmark) {
 				// A newer push supersedes the batch an earlier run started.
 				if previous != "" && previous != p.Batch.ID {
-					if err := sb.CancelBatch(ctx, repo, previous); err != nil && !selfbench.IsStatus(err, 404) {
+					if err := sb.CancelBatch(ctx, dataset, previous); err != nil && !selfbench.IsStatus(err, 404) {
 						fmt.Fprintln(os.Stderr, "dari-docs: stopping the previous batch:", err)
 					}
 					previous = ""
 				}
-				state.Comparison = p.Batch.ID
+				state.Comparison, state.Benchmark = p.Batch.ID, cfg.Benchmark
 			}
 			footer := ctxReport
 			if p.Batch != nil {
-				footer.ComparisonURL = sb.WebURL(repo, "results")
+				footer.ComparisonURL = sb.WebURL(dataset, "results")
 			}
 			post(check.RunningMarkdown(p, report.Footer(footer)))
 		},
 	}
 	result, err := check.Run(ctx, sb, opts)
 	if result.Batch.ID != "" {
-		ctxReport.ComparisonURL = sb.WebURL(repo, "results")
+		ctxReport.ComparisonURL = sb.WebURL(dataset, "results")
 	}
 	if err != nil {
 		post(fmt.Sprintf("### dari-docs: the check did not finish\n\n%s\n\n%s", quoteBlock(err.Error()), report.Footer(ctxReport)))
@@ -188,6 +198,9 @@ func runCheck(ctx context.Context, o checkOptions) error {
 
 func dryRun(o checkOptions, cfg config.Config, repo string, change docsdiff.Change) error {
 	fmt.Printf("repository: %s\nmerge base: %s\nhead:       %s\n", repo, change.Base, change.Head)
+	if cfg.Benchmark != "" {
+		fmt.Printf("custom benchmark: %s\n", cfg.Benchmark)
+	}
 	if change.Empty() {
 		fmt.Println("no docs changed")
 		return nil
@@ -199,15 +212,16 @@ func dryRun(o checkOptions, cfg config.Config, repo string, change docsdiff.Chan
 	for _, p := range change.Skipped {
 		fmt.Println("  " + p + " (skipped: not a regular file)")
 	}
+	before, after := change.Snapshots()
 	for _, side := range []struct {
 		name string
 		snap docsdiff.Snapshot
-	}{{check.BeforeName, change.Before}, {check.AfterName, change.After}} {
+	}{{check.BeforeName, before}, {check.AfterName, after}} {
 		script, err := ablation.Script(side.snap)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("\nrepo ablation %q (%d bytes):\n%s", ablation.Name(o.PR, side.name, script), len(script), truncate(script, 2000))
+		fmt.Printf("\nrepo ablation %q (%d bytes):\n%s", ablation.Name(cfg.AblationSource(repo), o.PR, side.name, script), len(script), truncate(script, 2000))
 	}
 	models, _ := json.MarshalIndent(cfg.Models, "", "  ")
 	fmt.Printf("\nmodels:\n%s\n", models)

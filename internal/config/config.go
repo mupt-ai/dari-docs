@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -43,8 +44,10 @@ type Config struct {
 	APIURL string `json:"apiUrl,omitempty"`
 	// Org is the SelfBench workspace. SELFBENCH_ORG overrides it; the self-bench CLI's login fills it in.
 	Org string `json:"org,omitempty"`
-	// Repo is the connected repository, owner/name. Defaults to GITHUB_REPOSITORY or the origin remote.
+	// Repo is the GitHub repository supplying docs, owner/name. Defaults to GITHUB_REPOSITORY or origin.
 	Repo string `json:"repo,omitempty"`
+	// Benchmark is the optional Custom Benchmarks slug to run instead of the GitHub repo dataset.
+	Benchmark string `json:"benchmark,omitempty"`
 	// Docs are git pathspecs for the files a docs check compares.
 	Docs []string `json:"docs,omitempty"`
 	// Models run on every task, before and after the docs change.
@@ -168,7 +171,10 @@ func (c Config) Validate() error {
 		}
 	}
 	if c.Repo != "" && !validRepo(c.Repo) {
-		return fmt.Errorf("repo %q: want owner/name", c.Repo)
+		return fmt.Errorf("repo %q: want a GitHub owner/name", c.Repo)
+	}
+	if err := ValidateBenchmark(c.Benchmark); err != nil {
+		return err
 	}
 	for _, t := range c.Tasks {
 		if _, _, ok := SplitTask(t); !ok {
@@ -184,9 +190,35 @@ func SplitTask(ref string) (runID, taskID string, ok bool) {
 	return runID, taskID, ok && runID != "" && taskID != "" && !strings.Contains(taskID, "/")
 }
 
+// Dataset returns the SelfBench scope that owns the tasks, environments, and runs.
+func (c Config) Dataset(repo string) string {
+	if c.Benchmark != "" {
+		return "evals/" + c.Benchmark
+	}
+	return repo
+}
+
+// AblationSource namespaces PR builds only when their target is a shared custom benchmark.
+func (c Config) AblationSource(repo string) string {
+	if c.Benchmark != "" {
+		return repo
+	}
+	return ""
+}
+
+var benchmarkSlug = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// ValidateBenchmark accepts the slug in the custom benchmark URL, not its display name.
+func ValidateBenchmark(slug string) error {
+	if slug != "" && (len(slug) > 60 || !benchmarkSlug.MatchString(slug)) {
+		return fmt.Errorf("benchmark %q: use the slug from /custom/<slug> in SelfBench", slug)
+	}
+	return nil
+}
+
 func validRepo(repo string) bool {
 	owner, name, ok := strings.Cut(repo, "/")
-	return ok && owner != "" && name != "" && !strings.Contains(name, "/")
+	return ok && owner != "" && !strings.EqualFold(owner, "evals") && name != "" && !strings.Contains(name, "/")
 }
 
 // Template is the config `dari-docs init` writes.
