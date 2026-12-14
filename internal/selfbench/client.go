@@ -1,5 +1,5 @@
 // Package selfbench is a small client for the SelfBench API routes a docs check uses: repo
-// ablations (environments), comparisons, evaluations, and vibe evals (scenarios).
+// ablations (environments), batches, evaluations, and vibe evals (scenarios).
 package selfbench
 
 import (
@@ -170,8 +170,8 @@ func (c *Client) DeleteEnvironment(ctx context.Context, repo string, id int64) e
 	return c.do(ctx, http.MethodDelete, fmt.Sprintf("%s/environments/%d", c.Repo(repo), id), nil, nil)
 }
 
-// ComparisonModel is one model a comparison runs.
-type ComparisonModel struct {
+// BatchModel is one model a batch runs.
+type BatchModel struct {
 	CatalogID    string   `json:"catalogId"`
 	CredentialID string   `json:"credentialId"`
 	Harnesses    []string `json:"harnesses"`
@@ -184,20 +184,20 @@ type Condition struct {
 	Environment int64  `json:"environment"`
 }
 
-// ComparisonRequest starts a comparison.
-type ComparisonRequest struct {
-	ID                  string            `json:"id"`
-	Models              []ComparisonModel `json:"models"`
-	Sandbox             string            `json:"sandbox"`
-	SandboxCredentialID string            `json:"sandboxCredentialId"`
-	Tasks               []TaskRef         `json:"tasks,omitempty"`
-	JudgeCredentialID   string            `json:"judgeCredentialId,omitempty"`
-	Conditions          []Condition       `json:"conditions,omitempty"`
-	Baseline            *bool             `json:"baseline,omitempty"`
+// BatchRequest starts a batch.
+type BatchRequest struct {
+	ID                  string       `json:"id"`
+	Models              []BatchModel `json:"models"`
+	Sandbox             string       `json:"sandbox"`
+	SandboxCredentialID string       `json:"sandboxCredentialId"`
+	Tasks               []TaskRef    `json:"tasks,omitempty"`
+	JudgeCredentialID   string       `json:"judgeCredentialId,omitempty"`
+	Conditions          []Condition  `json:"conditions,omitempty"`
+	Baseline            *bool        `json:"baseline,omitempty"`
 }
 
-// ComparisonRun is one evaluation a comparison started: one model under one condition.
-type ComparisonRun struct {
+// BatchRun is one evaluation a batch started: one model under one condition.
+type BatchRun struct {
 	ID        string   `json:"id"`
 	Model     string   `json:"model"`
 	Condition string   `json:"condition,omitempty"`
@@ -207,15 +207,28 @@ type ComparisonRun struct {
 	Trials    int      `json:"trials"`
 }
 
-// Comparison is a comparison's progress.
-type Comparison struct {
-	ID              string          `json:"id"`
-	Runs            []ComparisonRun `json:"runs"`
-	SubmissionError string          `json:"submissionError,omitempty"`
+// Batch is a batch's progress.
+type Batch struct {
+	ID              string     `json:"id"`
+	Runs            []BatchRun `json:"runs"`
+	SubmissionError string     `json:"submissionError,omitempty"`
+}
+
+// NeedsSubmission reports work that SelfBench has not confirmed it started.
+func (b Batch) NeedsSubmission() bool {
+	if b.SubmissionError != "" {
+		return true
+	}
+	for _, run := range b.Runs {
+		if run.Status == "pending" {
+			return true
+		}
+	}
+	return false
 }
 
 // Done reports whether every evaluation has finished.
-func (c Comparison) Done() bool {
+func (c Batch) Done() bool {
 	if len(c.Runs) == 0 {
 		return false
 	}
@@ -227,37 +240,37 @@ func (c Comparison) Done() bool {
 	return true
 }
 
-// StartComparison starts one, or returns it when a comparison with its ID already exists.
-func (c *Client) StartComparison(ctx context.Context, repo string, req ComparisonRequest) (Comparison, error) {
-	var out Comparison
-	err := c.do(ctx, http.MethodPost, c.Repo(repo)+"/evaluations/comparisons", req, &out)
+// StartBatch starts one, or returns it when a batch with its ID already exists.
+func (c *Client) StartBatch(ctx context.Context, repo string, req BatchRequest) (Batch, error) {
+	var out Batch
+	err := c.do(ctx, http.MethodPost, c.Repo(repo)+"/evaluations/batches", req, &out)
 	if err != nil {
 		// A rerun sends the same ID; SelfBench never starts it twice.
-		if existing, getErr := c.Comparison(ctx, repo, req.ID); getErr == nil {
+		if existing, getErr := c.Batch(ctx, repo, req.ID); getErr == nil {
 			return existing, nil
 		}
-		return Comparison{}, err
+		return Batch{}, err
 	}
 	return out, nil
 }
 
-// Comparison reads a comparison's progress.
-func (c *Client) Comparison(ctx context.Context, repo, id string) (Comparison, error) {
-	var out Comparison
-	err := c.do(ctx, http.MethodGet, c.Repo(repo)+"/evaluations/comparisons/"+url.PathEscape(id), nil, &out)
+// Batch reads a batch's progress.
+func (c *Client) Batch(ctx context.Context, repo, id string) (Batch, error) {
+	var out Batch
+	err := c.do(ctx, http.MethodGet, c.Repo(repo)+"/evaluations/batches/"+url.PathEscape(id), nil, &out)
 	return out, err
 }
 
-// ResumeComparison submits a comparison's evaluations SelfBench did not confirm.
-func (c *Client) ResumeComparison(ctx context.Context, repo, id string) (Comparison, error) {
-	var out Comparison
-	err := c.do(ctx, http.MethodPost, c.Repo(repo)+"/evaluations/comparisons/"+url.PathEscape(id)+"/resume", nil, &out)
+// ResumeBatch submits a batch's evaluations SelfBench did not confirm.
+func (c *Client) ResumeBatch(ctx context.Context, repo, id string) (Batch, error) {
+	var out Batch
+	err := c.do(ctx, http.MethodPost, c.Repo(repo)+"/evaluations/batches/"+url.PathEscape(id)+"/resume", nil, &out)
 	return out, err
 }
 
-// CancelComparison stops a comparison's evaluations.
-func (c *Client) CancelComparison(ctx context.Context, repo, id string) error {
-	return c.do(ctx, http.MethodPost, c.Repo(repo)+"/evaluations/comparisons/"+url.PathEscape(id)+"/cancel", nil, nil)
+// CancelBatch stops a batch's evaluations.
+func (c *Client) CancelBatch(ctx context.Context, repo, id string) error {
+	return c.do(ctx, http.MethodPost, c.Repo(repo)+"/evaluations/batches/"+url.PathEscape(id)+"/cancel", nil, nil)
 }
 
 // FailureSummary is SelfBench's explanation of a failed trial.
@@ -291,7 +304,7 @@ type RunCondition struct {
 	} `json:"environment,omitempty"`
 }
 
-// Evaluation is one model's run of a comparison's tasks, with every trial.
+// Evaluation is one model's run of a batch's tasks, with every trial.
 type Evaluation struct {
 	ID         string        `json:"id"`
 	Model      string        `json:"model"`
@@ -346,7 +359,7 @@ func (c *Client) CreateScenario(ctx context.Context, repo string, req ScenarioRe
 	return out.Task, err
 }
 
-// WebURL is the app's page for a path under a repository, such as `comparisons/ID`.
+// WebURL is the app's page for a path under a repository, such as `results`.
 func (c *Client) WebURL(repo, page string) string {
 	return fmt.Sprintf("%s/repos/%s/%s", strings.TrimRight(c.BaseURL, "/"), repo, page)
 }

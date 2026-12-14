@@ -23,7 +23,7 @@ func newCleanupCommand() *cobra.Command {
 	o := cleanupOptions{}
 	cmd := &cobra.Command{
 		Use:   "cleanup",
-		Short: "Stop a pull request's comparison and delete the repo ablations its checks built",
+		Short: "Stop a pull request's batch and delete the repo ablations its checks built",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if o.PR == 0 {
@@ -67,8 +67,8 @@ func runCleanup(ctx context.Context, o cleanupOptions) error {
 		}
 	}
 	if comment != nil && comment.State.Comparison != "" {
-		if err := sb.CancelComparison(ctx, repo, comment.State.Comparison); err != nil && !selfbench.IsStatus(err, 404) {
-			fmt.Fprintln(os.Stderr, "dari-docs: stopping comparison:", err)
+		if err := sb.CancelBatch(ctx, repo, comment.State.Comparison); err != nil && !selfbench.IsStatus(err, 404) {
+			fmt.Fprintln(os.Stderr, "dari-docs: stopping batch:", err)
 		}
 	}
 	envs, err := sb.Environments(ctx, repo)

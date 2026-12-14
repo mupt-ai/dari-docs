@@ -49,8 +49,8 @@ up to date, and on a closed pull request cleans up instead (see cleanup).`,
 	cmd.Flags().StringVar(&o.Base, "base", "", "base revision (default: the pull request's base, else origin/main)")
 	cmd.Flags().StringVar(&o.Head, "head", "", "head revision (default: the pull request's head, else HEAD)")
 	cmd.Flags().IntVar(&o.PR, "pr", 0, "pull request number (default: from the GitHub event)")
-	cmd.Flags().BoolVar(&o.DryRun, "dry-run", false, "print the changed docs, the two ablation scripts, and the comparison, without calling SelfBench")
-	cmd.Flags().BoolVar(&o.Fresh, "fresh", false, "start a new comparison even if this exact check already ran")
+	cmd.Flags().BoolVar(&o.DryRun, "dry-run", false, "print the changed docs, the two ablation scripts, and the batch, without calling SelfBench")
+	cmd.Flags().BoolVar(&o.Fresh, "fresh", false, "start a new batch even if this exact check already ran")
 	cmd.Flags().DurationVar(&o.Poll, "poll", 30*time.Second, "how often to read SelfBench while waiting")
 	cmd.Flags().StringVar(&o.GitHubToken, "github-token", os.Getenv("GITHUB_TOKEN"), "token to comment on the pull request")
 	cmd.Flags().BoolVar(&o.NoComment, "no-comment", false, "don't comment on the pull request")
@@ -148,26 +148,26 @@ func runCheck(ctx context.Context, o checkOptions) error {
 		Poll:   o.Poll,
 		Log:    func(format string, args ...any) { fmt.Fprintf(os.Stderr, "dari-docs: "+format+"\n", args...) },
 		OnProgress: func(p check.Progress) {
-			if p.Comparison != nil && p.Comparison.ID != state.Comparison {
-				// A newer push supersedes the comparison an earlier run started.
-				if previous != "" && previous != p.Comparison.ID {
-					if err := sb.CancelComparison(ctx, repo, previous); err != nil && !selfbench.IsStatus(err, 404) {
-						fmt.Fprintln(os.Stderr, "dari-docs: stopping the previous comparison:", err)
+			if p.Batch != nil && p.Batch.ID != state.Comparison {
+				// A newer push supersedes the batch an earlier run started.
+				if previous != "" && previous != p.Batch.ID {
+					if err := sb.CancelBatch(ctx, repo, previous); err != nil && !selfbench.IsStatus(err, 404) {
+						fmt.Fprintln(os.Stderr, "dari-docs: stopping the previous batch:", err)
 					}
 					previous = ""
 				}
-				state.Comparison = p.Comparison.ID
+				state.Comparison = p.Batch.ID
 			}
 			footer := ctxReport
-			if p.Comparison != nil {
-				footer.ComparisonURL = sb.WebURL(repo, "comparisons/"+p.Comparison.ID)
+			if p.Batch != nil {
+				footer.ComparisonURL = sb.WebURL(repo, "results")
 			}
 			post(check.RunningMarkdown(p, report.Footer(footer)))
 		},
 	}
 	result, err := check.Run(ctx, sb, opts)
-	if result.ComparisonID != "" {
-		ctxReport.ComparisonURL = sb.WebURL(repo, "comparisons/"+result.ComparisonID)
+	if result.Batch.ID != "" {
+		ctxReport.ComparisonURL = sb.WebURL(repo, "results")
 	}
 	if err != nil {
 		post(fmt.Sprintf("### dari-docs: the check did not finish\n\n%s\n\n%s", quoteBlock(err.Error()), report.Footer(ctxReport)))

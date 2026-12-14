@@ -19,14 +19,14 @@ SelfBench builds every approved task in each ablation. A task that fails to buil
 
 ## The run
 
-One SelfBench comparison runs every configured model on every task built on both sides, under each side, with `baseline: false`. Its ID comes from the repository, the pull request, both scripts, and the models and tasks, so rerunning a job reads the same comparison instead of starting another (`--fresh` starts a new one).
+One SelfBench batch runs every configured model on every task built on both sides, under each side, with `baseline: false`. Its ID comes from the repository, the pull request, both scripts, and the models and tasks, so rerunning a job reads the same batch instead of starting another (`--fresh` starts a new one).
 
 ## The comment
 
-The bot keeps one comment per pull request and edits it as the check goes. It carries the comparison's ID for the next run, which stops that comparison when a newer push starts its own. Only a comment the bot wrote is read back.
+The bot keeps one comment per pull request and edits it as the check goes. It carries the batch's ID for the next run, which stops that batch when a newer push starts its own. Only a comment the bot wrote is read back.
 
 The result lists, for each model and harness, the tasks passed before and after, the change in percentage points, and cost; then the tasks whose result changed, the tasks that fail on both sides, trials that errored, and tasks left out. Failure explanations are SelfBench's.
 
 ## Cleanup
 
-When the pull request closes, the action stops its comparison and deletes every ablation named `dari-docs #<number> …`. `dari-docs cleanup --pr N` does the same by hand.
+When the pull request closes, the action stops its batch and deletes every ablation named `dari-docs #<number> …`. `dari-docs cleanup --pr N` does the same by hand.
