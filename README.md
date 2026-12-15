@@ -50,16 +50,16 @@ curl -fsSL https://github.com/mupt-ai/dari-docs/releases/latest/download/install
 dari-docs init
 ```
 
-`init` uses your `self-bench` login, checks the repository is connected, picks a model from SelfBench's catalog and the workspace's credentials to run it on, and writes `.dari-docs/config.json` and `.github/workflows/dari-docs.yml`.
+`init` uses your `self-bench` login to pick a model and workspace credentials. It writes `.dari-docs/config.json` and `.github/workflows/dari-docs.yml`.
 
-**3. Add tasks.** A task is something a reader of your docs should be able to do. SelfBench turns each one into a task with tests:
+**3. Choose what to test.** By default the bot uses your connected repo's benchmark. Add tasks from merged PRs in its SelfBench Dataset. To test new work instead, create a benchmark in **Harbor Benchmarks → Custom Benchmarks**, then run this from the GitHub repo that supplies the docs (use this command *instead of* plain `init` in step 2):
 
 ```bash
-dari-docs tasks add "Install the SDK and make a first authenticated API call"
-dari-docs tasks add --file docs-tasks.txt   # one task per paragraph or bullet
+dari-docs init --benchmark sdk-quickstart
+dari-docs tasks add --greenfield "Build a small command-line app that calls the SDK and prints a successful response"
 ```
 
-Each new task is added to `tasks` in the config. SelfBench takes a while to write and check them; approve each one in the app when it's ready. `dari-docs tasks list` shows where they are.
+Use the slug from the benchmark URL, `/custom/<slug>`. Approve the task in SelfBench when it's ready. The PR bot takes the docs from GitHub; the tasks and results stay in the custom benchmark. `dari-docs tasks list` shows what's ready.
 
 **4. Give the workflow a key** (SelfBench → Settings → API Keys), then commit the two files:
 
@@ -84,13 +84,13 @@ More: [how a check works](docs/how-it-works.md) · [configuration](docs/configur
 
 ## Tasks
 
-Checks run the tasks listed in `tasks` in the config, once they're approved. With no list, they run every approved task in the repository, including the coding tasks SelfBench builds from merged pull requests, which docs rarely affect.
+Checks run the approved tasks listed in `tasks`. With no list, checks run every approved task in the selected benchmark. Custom benchmarks support scenarios and greenfield tasks; repository benchmarks use merged PRs.
 
 | Command | Does |
 | --- | --- |
-| `dari-docs tasks add "…"` | Writes one task from a scenario; `--title` names it |
+| `dari-docs tasks add "…"` | Writes a task in the configured custom benchmark; `--greenfield` starts with an empty workspace |
 | `dari-docs tasks add --file F` | Writes one per paragraph or bullet; older dari-docs task files work as they are |
-| `dari-docs tasks list` | Every task in the repository, its state, and whether checks run it |
+| `dari-docs tasks list` | Every task in the selected benchmark, its state, and whether checks run it |
 
 ## Commands
 
@@ -104,7 +104,7 @@ Checks run the tasks listed in `tasks` in the config, once they're approved. Wit
 ## Cost and limits
 
 - **Model and sandbox usage** is billed to your SelfBench workspace: its managed models, or your own credentials (`credentialId`, `sandboxCredentialId`).
-- **Each check builds every approved task twice**, not only the ones in `tasks`, because a repo ablation builds a repository's whole approved set. Builds are reused when the docs didn't change.
+- **Each check builds every approved task twice**, not only the ones in `tasks`, because a SelfBench environment builds the benchmark's whole approved set. Builds are reused when the docs didn't change.
 - **One trial per task per side.** Agents vary, so a single flip can be noise. `failOnRegression` (off by default) fails the job when a task goes from passing to failing.
 - **The workflow waits** for builds and trials, up to `timeoutMinutes` (240 by default).
 - **A docs change over about 64 KB** compressed is refused; narrow `docs` or split the pull request.

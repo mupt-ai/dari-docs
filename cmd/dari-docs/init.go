@@ -14,11 +14,12 @@ import (
 )
 
 type initOptions struct {
-	Dir   string
-	Org   string
-	Repo  string
-	Model string
-	Force bool
+	Dir       string
+	Org       string
+	Repo      string
+	Benchmark string
+	Model     string
+	Force     bool
 }
 
 func newInitCommand() *cobra.Command {
@@ -26,7 +27,7 @@ func newInitCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "Set up a repository: write .dari-docs/config.json and the GitHub workflow",
-		Long: `init checks the repository is connected to SelfBench, picks a model from SelfBench's catalog, and
+		Long: `init checks the selected benchmark in SelfBench, picks a model from its catalog, and
 writes .dari-docs/config.json and .github/workflows/dari-docs.yml. It uses your self-bench login
 (or SELFBENCH_API_KEY and SELFBENCH_ORG); without one it writes the files with placeholders.`,
 		Args: cobra.NoArgs,
@@ -35,6 +36,7 @@ writes .dari-docs/config.json and .github/workflows/dari-docs.yml. It uses your 
 	cmd.Flags().StringVar(&o.Dir, "dir", ".", "repository root")
 	cmd.Flags().StringVar(&o.Org, "org", "", "SelfBench workspace (default: SELFBENCH_ORG, then your self-bench login's)")
 	cmd.Flags().StringVar(&o.Repo, "repo", "", "repository, owner/name (default: the origin remote)")
+	cmd.Flags().StringVar(&o.Benchmark, "benchmark", "", "custom benchmark slug from /custom/<slug> (default: the GitHub repository dataset)")
 	cmd.Flags().StringVar(&o.Model, "model", "", "SelfBench catalog model ID (default: the newest Claude Sonnet in the catalog)")
 	cmd.Flags().BoolVar(&o.Force, "force", false, "overwrite existing files")
 	return cmd
@@ -54,6 +56,11 @@ func runInit(ctx context.Context, o initOptions) error {
 		o.Repo, _ = repository(ctx, "", config.Config{})
 	}
 
+	if err := config.ValidateBenchmark(o.Benchmark); err != nil {
+		return err
+	}
+	selection := config.Config{Benchmark: o.Benchmark}
+	dataset := selection.Dataset(o.Repo)
 	var todo []string
 	var plan *setup.Plan
 	sb, err := connection(config.Config{Org: o.Org})
@@ -61,24 +68,28 @@ func runInit(ctx context.Context, o initOptions) error {
 	case err != nil:
 		todo = append(todo, "Sign in so dari-docs can reach SelfBench: `self-bench login` (or set SELFBENCH_API_KEY and SELFBENCH_ORG), then rerun `dari-docs init --force`.")
 		fmt.Println("dari-docs:", err)
-	case o.Repo == "":
+	case dataset == "":
 		todo = append(todo, "Set `repo` in .dari-docs/config.json to owner/name.")
 	default:
 		o.Org = sb.Org
-		connected, err := sb.Connected(ctx, o.Repo)
+		connected, err := sb.Connected(ctx, dataset)
 		switch {
 		case err != nil:
 			fmt.Println("dari-docs: could not reach SelfBench:", err)
 		case !connected:
-			todo = append(todo, fmt.Sprintf("Connect %s in SelfBench: %s (workspace %s).", o.Repo, sb.BaseURL, sb.Org))
+			if o.Benchmark != "" {
+				todo = append(todo, fmt.Sprintf("Create custom benchmark %q in workspace %s: %s/custom", o.Benchmark, sb.Org, sb.BaseURL))
+			} else {
+				todo = append(todo, fmt.Sprintf("Connect %s in SelfBench: %s (workspace %s).", o.Repo, sb.BaseURL, sb.Org))
+			}
 		default:
-			fmt.Printf("%s is connected to SelfBench workspace %s.\n", o.Repo, sb.Org)
-			catalog, err := sb.Catalog(ctx, o.Repo)
+			fmt.Printf("Found the benchmark in SelfBench workspace %s: %s\n", sb.Org, sb.WebURL(dataset, ""))
+			catalog, err := sb.Catalog(ctx, dataset)
 			if err != nil {
 				fmt.Println("dari-docs: reading the model catalog:", err)
 				break
 			}
-			gen, err := sb.GenerationOptions(ctx, o.Repo)
+			gen, err := sb.GenerationOptions(ctx, dataset)
 			if err != nil {
 				fmt.Println("dari-docs: reading generation options:", err)
 				break
@@ -92,6 +103,7 @@ func runInit(ctx context.Context, o initOptions) error {
 	}
 
 	cfg := config.Template(o.Org, o.Repo, o.Model)
+	cfg.Benchmark = o.Benchmark
 	if plan != nil {
 		cfg.Models = []config.Model{plan.Model}
 		cfg.Sandbox, cfg.SandboxCredentialID, cfg.Generation = plan.Sandbox, plan.SandboxCredentialID, plan.Generation
@@ -101,7 +113,11 @@ func runInit(ctx context.Context, o initOptions) error {
 		}
 		fmt.Println("; edit `models` in the config to add or swap models.")
 	} else if o.Model == "" {
-		todo = append(todo, "Set `models[0].catalogId` in .dari-docs/config.json (`self-bench catalog --repo OWNER/NAME` lists them).")
+		catalog := "self-bench catalog --repo OWNER/NAME"
+		if o.Benchmark != "" {
+			catalog = "self-bench catalog --custom " + o.Benchmark
+		}
+		todo = append(todo, "Set `models[0].catalogId` in .dari-docs/config.json (`"+catalog+"` lists them).")
 	}
 	if err := config.Save(configPath, cfg); err != nil {
 		return err
@@ -118,8 +134,12 @@ func runInit(ctx context.Context, o initOptions) error {
 	if o.Repo != "" {
 		secret += " --repo " + o.Repo
 	}
+	if o.Benchmark != "" {
+		todo = append(todo, "Describe a task in the custom benchmark, then approve it when ready:\n       dari-docs tasks add --greenfield \"Build a small app that follows the quickstart\"")
+	} else {
+		todo = append(todo, "Add and approve tasks from merged PRs in the repository's SelfBench Dataset. For tasks you describe, use `dari-docs init --benchmark SLUG` instead.")
+	}
 	todo = append(todo,
-		"Add the tasks checks run, then approve them in SelfBench when they're ready:\n       dari-docs tasks add --title \"First API call\" \"A new user follows the quickstart to ...\"\n     or import a file with one task per paragraph or bullet: dari-docs tasks add --file tasks.txt",
 		"Give the workflow a SelfBench API key (create one under Settings → API Keys):\n       "+secret,
 		"Commit .dari-docs/config.json and .github/workflows/dari-docs.yml. Pull requests that change docs get a comment.",
 	)

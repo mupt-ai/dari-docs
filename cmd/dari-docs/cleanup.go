@@ -66,23 +66,24 @@ func runCleanup(ctx context.Context, o cleanupOptions) error {
 			fmt.Fprintln(os.Stderr, "dari-docs: reading pull request comments:", err)
 		}
 	}
-	if comment != nil && comment.State.Comparison != "" {
-		if err := sb.CancelBatch(ctx, repo, comment.State.Comparison); err != nil && !selfbench.IsStatus(err, 404) {
+	dataset := cfg.Dataset(repo)
+	if comment != nil && comment.State.Comparison != "" && comment.State.Benchmark == cfg.Benchmark {
+		if err := sb.CancelBatch(ctx, dataset, comment.State.Comparison); err != nil && !selfbench.IsStatus(err, 404) {
 			fmt.Fprintln(os.Stderr, "dari-docs: stopping batch:", err)
 		}
 	}
-	envs, err := sb.Environments(ctx, repo)
+	envs, err := sb.Environments(ctx, dataset)
 	if err != nil {
 		return err
 	}
-	prefix := ablation.PRPrefix(o.PR)
+	prefix := ablation.PRPrefix(cfg.AblationSource(repo), o.PR)
 	deleted := 0
 	var failed []string
 	for _, e := range envs {
 		if !strings.HasPrefix(e.Name, prefix) {
 			continue
 		}
-		if err := sb.DeleteEnvironment(ctx, repo, e.ID); err != nil && !selfbench.IsStatus(err, 404) {
+		if err := sb.DeleteEnvironment(ctx, dataset, e.ID); err != nil && !selfbench.IsStatus(err, 404) {
 			failed = append(failed, fmt.Sprintf("%s: %v", e.Name, err))
 			continue
 		}

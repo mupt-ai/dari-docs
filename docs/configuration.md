@@ -7,11 +7,12 @@
 | Field | Default | Does |
 | --- | --- | --- |
 | `org` | your `self-bench` login's workspace | SelfBench workspace. `SELFBENCH_ORG` overrides it. |
-| `repo` | `GITHUB_REPOSITORY`, else the `origin` remote | Connected repository, `owner/name` |
+| `repo` | `GITHUB_REPOSITORY`, else the `origin` remote | GitHub repository supplying docs and receiving PR comments, `owner/name`. Also supplies tasks when `benchmark` is unset. |
+| `benchmark` | the connected GitHub repo's benchmark | Optional custom benchmark slug from `/custom/<slug>` in the same SelfBench workspace. Create it under **Harbor Benchmarks → Custom Benchmarks** and pass it to `dari-docs init --benchmark SLUG`. Tasks, builds, and results live there; PR comments stay in GitHub. |
 | `apiUrl` | your `self-bench` login's, else `https://app.selfbench.dev` | A self-hosted SelfBench. `SELFBENCH_API_URL` overrides it. |
 | `docs` | `["docs", "README.md", ":(glob)**/*.md", ":(glob)**/*.mdx"]` | [Git pathspecs](https://git-scm.com/docs/gitglossary#Documentation/gitglossary.txt-aiddefpathspecapathspec) for the files a check compares. `:(exclude)CHANGELOG.md` leaves one out. |
 | `models` | required | Up to 12 `{ catalogId, credentialId?, harnesses?, thinking? }`. `credentialId` defaults to `managed-model`, `harnesses` to `["claude-code"]`. List models with `self-bench catalog --repo OWNER/NAME`. |
-| `tasks` | every approved task | Tasks checks run, as `runId/taskId`. `dari-docs tasks add` appends the ones it creates. |
+| `tasks` | every approved task in the selected benchmark | Tasks checks run, as `runId/taskId`. `dari-docs tasks add` appends the ones it creates in a custom benchmark. |
 | `sandbox`, `sandboxCredentialId` | `managed`, `managed-sandbox` | Where trials run |
 | `judgeCredentialId` | none | Needed when a task is graded by an LLM judge |
 | `generation` | the deployment's managed settings | Passed to SelfBench when it builds the ablations and writes tasks: its [`generation` body](https://docs.selfbench.dev/api/build) (author and verifier model, reasoning, model and sandbox credentials) |

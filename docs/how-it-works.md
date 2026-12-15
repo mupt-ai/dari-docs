@@ -11,7 +11,7 @@ Each side becomes a SelfBench repo ablation: a Bash script SelfBench runs in `/a
 - **before** removes the changed files the merge base lacks, and writes the rest as the merge base has them.
 - **after** does the same with the pull request's head.
 
-Files outside the change stay as each task has them, so the two sides differ by the docs change alone. A task keeps its own code, so a pull request that also changes code is checked on its docs only.
+Files outside the change stay as each task has them for the repository's own benchmark. With `benchmark` set, a custom task can start without the GitHub checkout, so **both sides also get unchanged files matching `docs` from the merge base**. Use a focused docs pathspec so the snapshots fit the limit, and choose docs you want to share with the benchmark's workspace. The two sides still differ only by the PR's selected docs changes; code changes are not copied.
 
 The files travel in the script as a compressed archive, and SelfBench takes scripts up to 64 KB, so a very large docs change is refused. Names look like `dari-docs #12 after 1a2b3c4d5e`: the hash is of the script, so a push that leaves the docs as they were reuses the build. `dari-docs check --dry-run` prints both scripts.
 
@@ -29,4 +29,4 @@ The result lists, for each model and harness, the tasks passed before and after,
 
 ## Cleanup
 
-When the pull request closes, the action stops its batch and deletes every ablation named `dari-docs #<number> …`. `dari-docs cleanup --pr N` does the same by hand.
+When the pull request closes, the action stops its batch and deletes its ablations in the selected benchmark. For custom benchmarks, build names include the docs repository as a namespace so two repositories can share a benchmark without one deleting the other's builds. `dari-docs cleanup --pr N` does the same by hand.

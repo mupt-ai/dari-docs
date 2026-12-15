@@ -61,7 +61,7 @@ type common struct {
 
 func (c *common) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&c.ConfigPath, "config", config.Path("."), "config file")
-	cmd.Flags().StringVar(&c.Repo, "repo", "", "connected repository, owner/name (default: config, then GITHUB_REPOSITORY, then the origin remote)")
+	cmd.Flags().StringVar(&c.Repo, "repo", "", "GitHub docs repository, owner/name (default: config, then GITHUB_REPOSITORY, then the origin remote)")
 }
 
 // login is what `self-bench login` saved, which dari-docs uses when nothing else names a key.

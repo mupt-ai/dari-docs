@@ -25,7 +25,7 @@ func newTasksListCommand() *cobra.Command {
 	var c common
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List the repository's SelfBench tasks, and which ones docs checks run",
+		Short: "List the benchmark tasks, and which ones docs checks run",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := config.Load(c.ConfigPath)
@@ -40,7 +40,7 @@ func newTasksListCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			tasks, err := sb.Tasks(cmd.Context(), repo)
+			tasks, err := sb.Tasks(cmd.Context(), cfg.Dataset(repo))
 			if err != nil {
 				return err
 			}
@@ -71,7 +71,7 @@ func newTasksListCommand() *cobra.Command {
 				return err
 			}
 			if len(cfg.Tasks) == 0 {
-				fmt.Println("\nThe config lists no tasks, so checks run every approved task, including ones built from merged pull requests.")
+				fmt.Println("\nThe config lists no tasks, so checks run every approved task in the selected benchmark.")
 			}
 			return nil
 		},
@@ -82,12 +82,13 @@ func newTasksListCommand() *cobra.Command {
 
 func newTasksAddCommand() *cobra.Command {
 	var c common
-	var title, file, commit, difficulty string
+	var title, file, difficulty string
+	var greenfield bool
 	cmd := &cobra.Command{
 		Use:   "add [scenario]",
 		Short: "Have SelfBench write tasks from what a reader of the docs should be able to do",
-		Long: `add starts a repository vibe eval on SelfBench for each scenario: an authoring agent turns it into a
-task with tests, from the repository at --commit. Each new task is added to the config's ` + "`tasks`" + `, so docs
+		Long: `add starts a task in the configured custom benchmark for each scenario. Use --greenfield for a task
+that starts from an empty workspace. Each new task is added to the config's ` + "`tasks`" + `, so docs
 checks run it once you approve it in SelfBench.
 
 Pass one scenario as an argument, or a file with --file: one task per paragraph or bullet, the format
@@ -125,10 +126,10 @@ older dari-docs task files use. A task's title is its first line unless --title 
 			if err != nil {
 				return err
 			}
-			repo, err := repository(cmd.Context(), c.Repo, cfg)
-			if err != nil {
-				return err
+			if cfg.Benchmark == "" {
+				return fmt.Errorf("scenario tasks require a custom benchmark: create one under Harbor Benchmarks → Custom Benchmarks and set `benchmark` in %s; for a repository dataset, add a merged PR in SelfBench instead", c.ConfigPath)
 			}
+			dataset := cfg.Dataset("")
 			sb, err := connection(cfg)
 			if err != nil {
 				return err
@@ -136,10 +137,10 @@ older dari-docs task files use. A task's title is its first line unless --title 
 			var added []string
 			failed := 0
 			for _, s := range scenarios {
-				task, err := sb.CreateScenario(cmd.Context(), repo, selfbench.ScenarioRequest{
+				task, err := sb.CreateScenario(cmd.Context(), dataset, selfbench.ScenarioRequest{
 					Title:      s.Title,
 					Scenario:   s.Scenario,
-					Commit:     commit,
+					Greenfield: greenfield,
 					Difficulty: difficulty,
 					Generation: cfg.Generation,
 				})
@@ -159,7 +160,7 @@ older dari-docs task files use. A task's title is its first line unless --title 
 					return fmt.Errorf("the tasks started, but saving them to %s failed: %w (add them to `tasks` by hand: %s)", c.ConfigPath, err, strings.Join(added, ", "))
 				}
 				fmt.Printf("\nAdded %d to `tasks` in %s. SelfBench is writing and checking them; approve each one there when it's ready:\n  %s\n",
-					len(added), c.ConfigPath, sb.WebURL(repo, ""))
+					len(added), c.ConfigPath, sb.WebURL(dataset, ""))
 			}
 			if failed > 0 {
 				return fmt.Errorf("%d of %d tasks did not start", failed, len(scenarios))
@@ -170,7 +171,7 @@ older dari-docs task files use. A task's title is its first line unless --title 
 	c.register(cmd)
 	cmd.Flags().StringVar(&title, "title", "", "short name for the task (default: its first line)")
 	cmd.Flags().StringVar(&file, "file", "", "file with one task per paragraph or bullet")
-	cmd.Flags().StringVar(&commit, "commit", "HEAD", "commit, branch, or HEAD the tasks start from")
+	cmd.Flags().BoolVar(&greenfield, "greenfield", false, "start from an empty workspace")
 	cmd.Flags().StringVar(&difficulty, "difficulty", "", "easy, medium, or hard")
 	return cmd
 }
