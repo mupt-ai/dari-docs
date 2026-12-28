@@ -36,7 +36,7 @@ writes .dari-docs/config.json and .github/workflows/dari-docs.yml. It uses your 
 	cmd.Flags().StringVar(&o.Dir, "dir", ".", "repository root")
 	cmd.Flags().StringVar(&o.Org, "org", "", "SelfBench workspace (default: SELFBENCH_ORG, then your self-bench login's)")
 	cmd.Flags().StringVar(&o.Repo, "repo", "", "repository, owner/name (default: the origin remote)")
-	cmd.Flags().StringVar(&o.Benchmark, "benchmark", "", "custom benchmark slug from /custom/<slug> (default: the GitHub repository dataset)")
+	cmd.Flags().StringVar(&o.Benchmark, "benchmark", "", "custom benchmark slug from /custom/<slug> (default: Documentation Review, then the repository dataset)")
 	cmd.Flags().StringVar(&o.Model, "model", "", "SelfBench catalog model ID (default: the newest Claude Sonnet in the catalog)")
 	cmd.Flags().BoolVar(&o.Force, "force", false, "overwrite existing files")
 	return cmd
@@ -72,6 +72,14 @@ func runInit(ctx context.Context, o initOptions) error {
 		todo = append(todo, "Set `repo` in .dari-docs/config.json to owner/name.")
 	default:
 		o.Org = sb.Org
+		exists, err := resolveDataset(ctx, sb, &selection, o.Repo)
+		if err != nil {
+			return err
+		}
+		// Before the first docs task, read workspace settings through the source.
+		if exists {
+			dataset = selection.Dataset(o.Repo)
+		}
 		connected, err := sb.Connected(ctx, dataset)
 		switch {
 		case err != nil:
@@ -83,7 +91,7 @@ func runInit(ctx context.Context, o initOptions) error {
 				todo = append(todo, fmt.Sprintf("Connect %s in SelfBench: %s (workspace %s).", o.Repo, sb.BaseURL, sb.Org))
 			}
 		default:
-			fmt.Printf("Found the benchmark in SelfBench workspace %s: %s\n", sb.Org, sb.WebURL(dataset, ""))
+			fmt.Printf("Found the benchmark in SelfBench workspace %s: %s\n", sb.Org, datasetURL(sb, selection, o.Repo, ""))
 			catalog, err := sb.Catalog(ctx, dataset)
 			if err != nil {
 				fmt.Println("dari-docs: reading the model catalog:", err)
@@ -134,10 +142,12 @@ func runInit(ctx context.Context, o initOptions) error {
 	if o.Repo != "" {
 		secret += " --repo " + o.Repo
 	}
-	if o.Benchmark != "" {
+	if selection.DocsDataset != "" {
+		todo = append(todo, "Add and approve tasks in Documentation Review: "+datasetURL(sb, selection, o.Repo, ""))
+	} else if o.Benchmark != "" {
 		todo = append(todo, "Describe a task in the custom benchmark, then approve it when ready:\n       dari-docs tasks add --greenfield \"Build a small app that follows the quickstart\"")
 	} else {
-		todo = append(todo, "Add and approve tasks from merged PRs in the repository's SelfBench Dataset. For tasks you describe, use `dari-docs init --benchmark SLUG` instead.")
+		todo = append(todo, "Add and approve tasks from merged PRs in the repository's SelfBench Dataset. For consumer tasks, connect the repository in Documentation Review.")
 	}
 	todo = append(todo,
 		"Give the workflow a SelfBench API key (create one under Settings → API Keys):\n       "+secret,

@@ -52,14 +52,15 @@ dari-docs init
 
 `init` uses your `self-bench` login to pick a model and workspace credentials. It writes `.dari-docs/config.json` and `.github/workflows/dari-docs.yml`.
 
-**3. Choose what to test.** By default the bot uses your connected repo's benchmark. Add tasks from merged PRs in its SelfBench Dataset. To test new work instead, create a benchmark in **Harbor Benchmarks → Custom Benchmarks**, then run this from the GitHub repo that supplies the docs (use this command *instead of* plain `init` in step 2):
+**3. Choose what to test.** Connect the GitHub repository under **Documentation Review** in the same SelfBench workspace. Add and approve a consumer task there, then check the selection:
 
 ```bash
-dari-docs init --benchmark sdk-quickstart
-dari-docs tasks add --greenfield "Build a small command-line app that calls the SDK and prints a successful response"
+dari-docs tasks list
 ```
 
-Use the slug from the benchmark URL, `/custom/<slug>`. Approve the task in SelfBench when it's ready. The PR bot takes the docs from GitHub; the tasks and results stay in the custom benchmark. `dari-docs tasks list` shows what's ready.
+Leave `benchmark` unset. The CLI finds the connected dataset each time, so you don't need its internal name. Review `docs` in the config: both snapshots include **all matching documentation**, not just the changed files.
+
+Without Documentation Review, checks still use merged-PR tasks from the repository dataset. To target a separate custom benchmark instead, use `dari-docs init --benchmark SLUG` in step 2 with the slug from `/custom/<slug>`.
 
 **4. Give the workflow a key** (SelfBench → Settings → API Keys), then commit the two files:
 
@@ -84,11 +85,11 @@ More: [how a check works](docs/how-it-works.md) · [configuration](docs/configur
 
 ## Tasks
 
-Checks run the approved tasks listed in `tasks`. With no list, checks run every approved task in the selected benchmark. Custom benchmarks support scenarios and greenfield tasks; repository benchmarks use merged PRs.
+Checks run the approved tasks listed in `tasks`. With no list, checks run every approved task in the selected benchmark. Documentation Review and custom benchmarks support scenarios and greenfield tasks; repository benchmarks use merged PRs.
 
 | Command | Does |
 | --- | --- |
-| `dari-docs tasks add "…"` | Writes a task in the configured custom benchmark; `--greenfield` starts with an empty workspace |
+| `dari-docs tasks add "…"` | Starts authoring in Documentation Review or the configured custom benchmark; `--greenfield` starts with an empty workspace |
 | `dari-docs tasks add --file F` | Writes one per paragraph or bullet; older dari-docs task files work as they are |
 | `dari-docs tasks list` | Every task in the selected benchmark, its state, and whether checks run it |
 
@@ -97,7 +98,7 @@ Checks run the approved tasks listed in `tasks`. With no list, checks run every 
 | Command | Does |
 | --- | --- |
 | `dari-docs init` | Writes the config and workflow |
-| `dari-docs check` | Runs a check. In a pull request job it reads the pull request from the event; elsewhere, `--base` and `--head` (default `origin/main` and `HEAD`). `--dry-run` prints the changed docs and both ablation scripts without calling SelfBench |
+| `dari-docs check` | Runs a check. In a pull request job it reads the pull request from the event; elsewhere, `--base` and `--head` (default `origin/main` and `HEAD`). `--dry-run` previews the changed docs and legacy scripts offline, without dataset discovery |
 | `dari-docs cleanup --pr N` | Stops a pull request's batch and deletes its ablations |
 | `dari-docs tasks list` · `tasks add` | See [Tasks](#tasks) |
 
@@ -107,7 +108,7 @@ Checks run the approved tasks listed in `tasks`. With no list, checks run every 
 - **Each check builds every approved task twice**, not only the ones in `tasks`, because a SelfBench environment builds the benchmark's whole approved set. Builds are reused when the docs didn't change.
 - **One trial per task per side.** Agents vary, so a single flip can be noise. `failOnRegression` (off by default) fails the job when a task goes from passing to failing.
 - **The workflow waits** for builds and trials, up to `timeoutMinutes` (240 by default).
-- **A docs change over about 64 KB** compressed is refused; narrow `docs` or split the pull request.
+- **Documentation Review** accepts up to 4,096 files, 1 MiB each and 12 MiB total per snapshot. Legacy script builds have a 64 KiB script limit. Narrow `docs` if needed.
 - **Pull requests from forks** get no secrets, so they're skipped.
 
 ## Self-hosted SelfBench

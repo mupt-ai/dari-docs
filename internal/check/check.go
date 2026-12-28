@@ -24,7 +24,7 @@ import (
 // API is the part of SelfBench a check uses.
 type API interface {
 	Environments(ctx context.Context, repo string) ([]selfbench.Environment, error)
-	CreateEnvironment(ctx context.Context, repo, name, script string, generation json.RawMessage) (selfbench.Environment, error)
+	CreateEnvironment(ctx context.Context, repo, name string, spec selfbench.EnvironmentSpec, generation json.RawMessage) (selfbench.Environment, error)
 	Environment(ctx context.Context, repo string, id int64) (selfbench.Environment, []selfbench.EnvironmentTask, error)
 	StartBatch(ctx context.Context, repo string, req selfbench.BatchRequest) (selfbench.Batch, error)
 	Batch(ctx context.Context, repo, id string) (selfbench.Batch, error)
@@ -102,22 +102,22 @@ func Run(ctx context.Context, api API, o Options) (Result, error) {
 	defer cancel()
 
 	beforeDocs, afterDocs := o.Change.Snapshots()
-	beforeScript, err := ablation.Script(beforeDocs)
+	beforeSpec, err := environmentSpec(beforeDocs, o.Config)
 	if err != nil {
 		return Result{}, err
 	}
-	afterScript, err := ablation.Script(afterDocs)
+	afterSpec, err := environmentSpec(afterDocs, o.Config)
 	if err != nil {
 		return Result{}, err
 	}
-	if beforeScript == afterScript {
+	if beforeSpec.Key() == afterSpec.Key() {
 		return Result{}, errors.New("the docs are the same before and after the change")
 	}
-	before, err := ensureEnvironment(ctx, api, o, ablation.Name(o.Config.AblationSource(o.Repo), o.PR, BeforeName, beforeScript), beforeScript)
+	before, err := ensureEnvironment(ctx, api, o, BeforeName, beforeSpec)
 	if err != nil {
 		return Result{}, err
 	}
-	after, err := ensureEnvironment(ctx, api, o, ablation.Name(o.Config.AblationSource(o.Repo), o.PR, AfterName, afterScript), afterScript)
+	after, err := ensureEnvironment(ctx, api, o, AfterName, afterSpec)
 	if err != nil {
 		return Result{}, err
 	}
@@ -137,7 +137,7 @@ func Run(ctx context.Context, api API, o Options) (Result, error) {
 		return Result{Report: r, Before: before, After: after}, fmt.Errorf("no task built with both versions of the docs (%d failed); see %q and %q in SelfBench", len(unbuilt), before.Name, after.Name)
 	}
 
-	req := batchRequest(o, tasks, before.ID, after.ID, beforeScript, afterScript)
+	req := batchRequest(o, tasks, before.ID, after.ID, beforeSpec.Key(), afterSpec.Key())
 	o.Log("starting batch %s on %d tasks", req.ID, len(tasks))
 	dataset := o.Config.Dataset(o.Repo)
 	batch, err := api.StartBatch(ctx, dataset, req)
@@ -208,13 +208,25 @@ func Run(ctx context.Context, api API, o Options) (Result, error) {
 		}
 		return 0, false
 	}
-	r := report.Build(tasks, evaluations, sideOf)
+	r := report.Build(tasks, evaluations, sideOf, o.Config.DocumentationReview())
 	r.Unbuilt = unbuilt
 	return Result{Report: r, Batch: batch, Before: before, After: after}, nil
 }
 
-// ensureEnvironment reuses the repo ablation that already makes this exact change, or creates it.
-func ensureEnvironment(ctx context.Context, api API, o Options, name, script string) (selfbench.Environment, error) {
+func environmentSpec(snapshot docsdiff.Snapshot, cfg config.Config) (selfbench.EnvironmentSpec, error) {
+	if !cfg.DocumentationReview() {
+		script, err := ablation.Script(snapshot)
+		return selfbench.EnvironmentSpec{Script: script}, err
+	}
+	archive, err := ablation.Archive(snapshot)
+	if err != nil {
+		return selfbench.EnvironmentSpec{}, err
+	}
+	return selfbench.EnvironmentSpec{Archive: archive, ArchiveSHA256: fmt.Sprintf("%x", sha256.Sum256(archive))}, nil
+}
+
+func ensureEnvironment(ctx context.Context, api API, o Options, side string, spec selfbench.EnvironmentSpec) (selfbench.Environment, error) {
+	name := ablation.Name(o.Config.AblationSource(o.Repo), o.PR, side, spec.Key())
 	dataset := o.Config.Dataset(o.Repo)
 	existing, err := api.Environments(ctx, dataset)
 	if err != nil {
@@ -227,13 +239,21 @@ func ensureEnvironment(ctx context.Context, api API, o Options, name, script str
 		return selfbench.Environment{}, err
 	}
 	for _, e := range existing {
-		if e.Name == name && (e.Script == "" || e.Script == script) {
+		matches := e.Script == "" || e.Script == spec.Script
+		if spec.Archive != nil {
+			matches = e.DocsArchiveSHA256 == spec.ArchiveSHA256
+		}
+		if e.Name == name && matches {
 			o.Log("reusing repo ablation %q (%d)", name, e.ID)
 			return e, nil
 		}
 	}
 	o.Log("creating repo ablation %q", name)
-	e, err := api.CreateEnvironment(ctx, dataset, name, script, o.Config.Generation)
+	generation := o.Config.Generation
+	if spec.Archive != nil && len(generation) == 0 {
+		generation, _ = json.Marshal(map[string]any{"verificationOnly": true, "sandbox": o.Config.Sandbox, "sandboxCredentialId": o.Config.SandboxCredentialID})
+	}
+	e, err := api.CreateEnvironment(ctx, dataset, name, spec, generation)
 	if err != nil {
 		if selfbench.IsStatus(err, 409) {
 			return selfbench.Environment{}, fmt.Errorf("SelfBench has no approved task to check the docs with: add some with `dari-docs tasks add`, approve them in the app, then rerun (%w)", err)
@@ -249,7 +269,10 @@ func waitBuilt(ctx context.Context, api API, o Options, e selfbench.Environment)
 		env, tasks, err := api.Environment(ctx, o.Config.Dataset(o.Repo), e.ID)
 		if err != nil {
 			o.Log("reading repo ablation %d: %v", e.ID, err)
-		} else if env.Tasks.Checking == 0 && env.Tasks.Total > 0 {
+		} else if env.Tasks.Checking == 0 {
+			if len(tasks) == 0 {
+				return env, nil, fmt.Errorf("environment %d has no builds; rebuild missing tasks in SelfBench", e.ID)
+			}
 			return env, tasks, nil
 		} else {
 			o.Log("%s: %d/%d built, %d building", env.Name, env.Tasks.Ready, env.Tasks.Total, env.Tasks.Checking)
@@ -320,7 +343,7 @@ func reason(t selfbench.EnvironmentTask) string {
 
 func conditionName(side string) string { return "Docs " + side }
 
-func batchRequest(o Options, tasks []selfbench.TaskRef, beforeID, afterID int64, beforeScript, afterScript string) selfbench.BatchRequest {
+func batchRequest(o Options, tasks []selfbench.TaskRef, beforeID, afterID int64, beforeKey, afterKey string) selfbench.BatchRequest {
 	models := make([]selfbench.BatchModel, 0, len(o.Config.Models))
 	for _, m := range o.Config.Models {
 		models = append(models, selfbench.BatchModel{
@@ -344,8 +367,8 @@ func batchRequest(o Options, tasks []selfbench.TaskRef, beforeID, afterID int64,
 		// The tasks as they were authored run neither version of the change; only the two sides count.
 		Baseline: &noBaseline,
 	}
-	seed := []string{o.Repo, fmt.Sprint(o.PR), ablation.Hash(beforeScript), ablation.Hash(afterScript)}
-	if o.Config.Benchmark != "" {
+	seed := []string{o.Repo, fmt.Sprint(o.PR), ablation.Hash(beforeKey), ablation.Hash(afterKey)}
+	if o.Config.TargetKey() != "" {
 		seed = append(seed, o.Config.Dataset(o.Repo))
 	}
 	if b, err := json.Marshal(req); err == nil {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -39,6 +40,14 @@ func newTasksListCommand() *cobra.Command {
 			sb, err := connection(cfg)
 			if err != nil {
 				return err
+			}
+			exists, err := resolveDataset(cmd.Context(), sb, &cfg, repo)
+			if err != nil {
+				return err
+			}
+			if !exists {
+				fmt.Println("No tasks yet. Add one in Documentation Review:", datasetURL(sb, cfg, repo, ""))
+				return nil
 			}
 			tasks, err := sb.Tasks(cmd.Context(), cfg.Dataset(repo))
 			if err != nil {
@@ -87,7 +96,7 @@ func newTasksAddCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "add [scenario]",
 		Short: "Have SelfBench write tasks from what a reader of the docs should be able to do",
-		Long: `add starts a task in the configured custom benchmark for each scenario. Use --greenfield for a task
+		Long: `add starts a task in Documentation Review or the configured custom benchmark for each scenario. Use --greenfield for a task
 that starts from an empty workspace. Each new task is added to the config's ` + "`tasks`" + `, so docs
 checks run it once you approve it in SelfBench.
 
@@ -126,23 +135,62 @@ older dari-docs task files use. A task's title is its first line unless --title 
 			if err != nil {
 				return err
 			}
-			if cfg.Benchmark == "" {
-				return fmt.Errorf("scenario tasks require a custom benchmark: create one under Harbor Benchmarks → Custom Benchmarks and set `benchmark` in %s; for a repository dataset, add a merged PR in SelfBench instead", c.ConfigPath)
-			}
-			dataset := cfg.Dataset("")
 			sb, err := connection(cfg)
 			if err != nil {
 				return err
 			}
+			repo := cfg.Repo
+			if cfg.Benchmark == "" {
+				repo, err = repository(cmd.Context(), c.Repo, cfg)
+				if err != nil {
+					return err
+				}
+				exists, err := resolveDataset(cmd.Context(), sb, &cfg, repo)
+				if err != nil {
+					return err
+				}
+				if cfg.DocsDataset == "" {
+					return fmt.Errorf("connect %s in Documentation Review or configure a custom benchmark to add scenarios", repo)
+				}
+				if !exists {
+					if err := sb.CreateDataset(cmd.Context(), cfg.DocsDataset); err != nil {
+						return err
+					}
+				}
+			}
+			dataset := cfg.Dataset(repo)
+			generation := cfg.Generation
+			if cfg.DocumentationReview() {
+				// Workflow verification settings cannot authorize an authoring run.
+				if cfg.VerificationOnly() {
+					return fmt.Errorf("verification-only settings cannot write tasks; add the task in Documentation Review: %s", datasetURL(sb, cfg, repo, ""))
+				}
+				if len(generation) == 0 {
+					options, err := sb.GenerationOptions(cmd.Context(), dataset)
+					if err != nil {
+						return err
+					}
+					if options.Available != nil && *options.Available {
+						if !options.Managed.Models || !options.Managed.Sandbox {
+							return fmt.Errorf("configure generation credentials or add the task in Documentation Review: %s", datasetURL(sb, cfg, repo, ""))
+						}
+						generation = json.RawMessage(`{"modelAccess":"managed","sandbox":"managed","reasoning":"high"}`)
+					}
+				}
+			}
 			var added []string
 			failed := 0
 			for _, s := range scenarios {
+				description := s.Scenario
+				if cfg.DocumentationReview() {
+					description = fmt.Sprintf("Build an independent consumer of %s, not a source checkout. Install dependencies for offline use and test observable behavior. Leave documentation out of the task; it is supplied at evaluation time.\n\nUser task: %s", repo, description)
+				}
 				task, err := sb.CreateScenario(cmd.Context(), dataset, selfbench.ScenarioRequest{
 					Title:      s.Title,
-					Scenario:   s.Scenario,
+					Scenario:   description,
 					Greenfield: greenfield,
 					Difficulty: difficulty,
-					Generation: cfg.Generation,
+					Generation: generation,
 				})
 				if err != nil {
 					failed++
@@ -160,7 +208,7 @@ older dari-docs task files use. A task's title is its first line unless --title 
 					return fmt.Errorf("the tasks started, but saving them to %s failed: %w (add them to `tasks` by hand: %s)", c.ConfigPath, err, strings.Join(added, ", "))
 				}
 				fmt.Printf("\nAdded %d to `tasks` in %s. SelfBench is writing and checking them; approve each one there when it's ready:\n  %s\n",
-					len(added), c.ConfigPath, sb.WebURL(dataset, ""))
+					len(added), c.ConfigPath, datasetURL(sb, cfg, repo, ""))
 			}
 			if failed > 0 {
 				return fmt.Errorf("%d of %d tasks did not start", failed, len(scenarios))

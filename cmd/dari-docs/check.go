@@ -91,12 +91,12 @@ func runCheck(ctx context.Context, o checkOptions) error {
 	if err != nil {
 		return err
 	}
-	if cfg.Benchmark != "" {
+	if cfg.Benchmark != "" && o.DryRun {
 		if err := git.AddContext(ctx, &change, cfg.Docs); err != nil {
 			return fmt.Errorf("reading shared docs for the custom benchmark: %w", err)
 		}
 	}
-	dataset := cfg.Dataset(repo)
+
 	ctxReport := report.Context{Paths: change.Paths(), Skipped: change.Skipped, Head: change.Head}
 	if o.DryRun {
 		return dryRun(o, cfg, repo, change)
@@ -145,8 +145,21 @@ func runCheck(ctx context.Context, o checkOptions) error {
 	if err != nil {
 		return err
 	}
+	exists, err := resolveDataset(ctx, sb, &cfg, repo)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("add and approve a task in Documentation Review first: %s", datasetURL(sb, cfg, repo, ""))
+	}
+	if cfg.TargetKey() != "" {
+		if err := git.AddContext(ctx, &change, cfg.Docs); err != nil {
+			return fmt.Errorf("reading shared docs: %w", err)
+		}
+	}
+	dataset := cfg.Dataset(repo)
 	previous := ""
-	if state.Benchmark == cfg.Benchmark {
+	if state.Benchmark == cfg.TargetKey() {
 		previous = state.Comparison
 	}
 	opts := check.Options{
@@ -158,7 +171,7 @@ func runCheck(ctx context.Context, o checkOptions) error {
 		Poll:   o.Poll,
 		Log:    func(format string, args ...any) { fmt.Fprintf(os.Stderr, "dari-docs: "+format+"\n", args...) },
 		OnProgress: func(p check.Progress) {
-			if p.Batch != nil && (p.Batch.ID != state.Comparison || state.Benchmark != cfg.Benchmark) {
+			if p.Batch != nil && (p.Batch.ID != state.Comparison || state.Benchmark != cfg.TargetKey()) {
 				// A newer push supersedes the batch an earlier run started.
 				if previous != "" && previous != p.Batch.ID {
 					if err := sb.CancelBatch(ctx, dataset, previous); err != nil && !selfbench.IsStatus(err, 404) {
@@ -166,18 +179,18 @@ func runCheck(ctx context.Context, o checkOptions) error {
 					}
 					previous = ""
 				}
-				state.Comparison, state.Benchmark = p.Batch.ID, cfg.Benchmark
+				state.Comparison, state.Benchmark = p.Batch.ID, cfg.TargetKey()
 			}
 			footer := ctxReport
 			if p.Batch != nil {
-				footer.ComparisonURL = sb.WebURL(dataset, "results")
+				footer.ComparisonURL = datasetURL(sb, cfg, repo, "results")
 			}
 			post(check.RunningMarkdown(p, report.Footer(footer)))
 		},
 	}
 	result, err := check.Run(ctx, sb, opts)
 	if result.Batch.ID != "" {
-		ctxReport.ComparisonURL = sb.WebURL(dataset, "results")
+		ctxReport.ComparisonURL = datasetURL(sb, cfg, repo, "results")
 	}
 	if err != nil {
 		post(fmt.Sprintf("### dari-docs: the check did not finish\n\n%s\n\n%s", quoteBlock(err.Error()), report.Footer(ctxReport)))

@@ -144,3 +144,30 @@ func firstNonEmpty(values ...string) string {
 	}
 	return ""
 }
+
+// resolveDataset updates only the command's in-memory selection. Explicit benchmarks
+// need no GitHub connection. Without Documentation Review, keep the repo dataset.
+func resolveDataset(ctx context.Context, sb *selfbench.Client, cfg *config.Config, repo string) (bool, error) {
+	if cfg.Benchmark != "" {
+		return true, nil
+	}
+	dataset, exists, err := sb.DocsDataset(ctx, repo)
+	if err != nil {
+		return false, err
+	}
+	if dataset == "" {
+		return true, nil
+	}
+	if err := config.ValidateBenchmark(strings.TrimPrefix(dataset, "evals/")); err != nil {
+		return false, err
+	}
+	cfg.DocsDataset = dataset
+	return exists, nil
+}
+
+func datasetURL(sb *selfbench.Client, cfg config.Config, repo, page string) string {
+	if cfg.DocumentationReview() {
+		return sb.BaseURL + "/docs-checks/" + repo + "/" + page
+	}
+	return sb.WebURL(cfg.Dataset(repo), page)
+}

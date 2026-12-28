@@ -1,8 +1,11 @@
 package report
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/mupt-ai/dari-docs/internal/selfbench"
 )
 
 func TestMarkdownDistinguishesMissingPairsFromNoChange(t *testing.T) {
@@ -31,5 +34,63 @@ func TestMarkdownDistinguishesMissingPairsFromNoChange(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDocumentationReviewEligibility(t *testing.T) {
+	for _, tc := range []struct {
+		fields         string
+		scored, passed bool
+	}{
+		{`"modelVerified":true,"apiCostUsd":0,"rewards":{"reward":1}`, true, true},
+		{`"modelVerified":true,"apiCostUsd":0.5,"rewards":{"reward":0}`, true, false},
+		{`"modelVerified":true,"apiCostUsd":0,"rewards":{"reward":1},"error":"provider error"`, false, false},
+		{`"modelVerified":false,"apiCostUsd":0,"rewards":{"reward":1}`, false, false},
+		{`"apiCostUsd":0,"rewards":{"reward":0}`, false, false},
+		{`"modelVerified":true,"rewards":{"reward":1}`, false, false},
+		{`"modelVerified":true,"apiCostUsd":-1,"rewards":{"reward":0}`, false, false},
+		{`"modelVerified":true,"apiCostUsd":0,"rewards":{}`, false, false},
+		{`"modelVerified":true,"apiCostUsd":0,"rewards":{"reward":null}`, false, false},
+		{`"modelVerified":true,"apiCostUsd":0,"rewards":{"reward":1.1}`, false, false},
+		{`"modelVerified":true,"apiCostUsd":0,"rubric":{"score":0.7,"passed":true},"rewards":{"reward":0}`, true, true},
+		{`"cyberBlocked":true,"rewards":{"reward":0}`, true, false},
+		{`"cyberBlocked":true,"rewards":{"reward":1}`, false, false},
+		{`"cyberBlocked":true,"modelVerified":false,"rewards":{"reward":0}`, false, false},
+	} {
+		var trial selfbench.Trial
+		if err := json.Unmarshal([]byte(`{"status":"completed",`+tc.fields+`}`), &trial); err != nil {
+			t.Fatal(err)
+		}
+		got := outcome(trial, true)
+		if got.Scored != tc.scored || got.Passed != tc.passed || (got.Error == "") != tc.scored {
+			t.Errorf("%s: %+v", tc.fields, got)
+		}
+	}
+}
+
+func TestSettingsStaySeparateAndMissingScoresCannotRegress(t *testing.T) {
+	var runs []selfbench.Evaluation
+	if err := json.Unmarshal([]byte(`[
+ {"id":"before","model":"a","modelLabel":"Shared","thinking":"high","trials":[{"runId":"r","taskId":"t","harness":"pi","status":"completed","modelVerified":true,"apiCostUsd":0,"rewards":{"reward":1}}]},
+ {"id":"after","model":"a","modelLabel":"Shared","thinking":"high","trials":[{"runId":"r","taskId":"t","harness":"pi","status":"completed","modelVerified":true,"apiCostUsd":0,"rewards":{}}]},
+ {"id":"after","model":"b","modelLabel":"Shared","thinking":"high","trials":[{"runId":"r","taskId":"t","harness":"pi","status":"completed","modelVerified":true,"apiCostUsd":0,"rewards":{"reward":0}}]},
+ {"id":"after","model":"a","modelLabel":"Shared","thinking":"low","trials":[{"runId":"r","taskId":"t","harness":"pi","status":"completed","modelVerified":true,"apiCostUsd":0,"rewards":{"reward":0}}]},
+ {"id":"failed","status":"failed","error":"sandbox unavailable"}]`), &runs); err != nil {
+		t.Fatal(err)
+	}
+	r := Build([]selfbench.TaskRef{{RunID: "r", TaskID: "t"}}, runs, func(e selfbench.Evaluation) (Side, bool) {
+		if e.ID == "before" {
+			return Before, true
+		}
+		return After, true
+	}, true)
+	text := r.Markdown(Context{})
+	if r.Regressed() || len(r.Rows) != 3 {
+		t.Fatal(text)
+	}
+	for _, part := range []string{"Shared (high) [a]", "Shared (high) [b]", "Shared (low)", "no valid score", "sandbox unavailable", "Inconclusive"} {
+		if !strings.Contains(text, part) {
+			t.Fatalf("missing %q: %s", part, text)
+		}
 	}
 }
