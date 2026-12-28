@@ -23,3 +23,39 @@ func TestCancelBatchStopsTheStoredBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDiscoveryNeverGuessesTheTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply string
+		status      int
+		wantErr     bool
+	}{
+		{"legacy repo", `{"repos":[{"fullName":"acme/sdk"},{"fullName":"other/sdk","docsDataset":"evals/docs-other"}]}`, 200, false},
+		{"invalid connection", `{"repos":[{"fullName":"acme/sdk","docsCheck":true}]}`, 200, true},
+		{"invalid response", `{}`, 200, true},
+		{"forbidden", `{"error":"forbidden"}`, 403, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(tc.status); w.Write([]byte(tc.reply)) }))
+			defer server.Close()
+			client := Client{BaseURL: server.URL, Org: "acme"}
+			name, _, err := client.DocsDataset(t.Context(), "acme/sdk")
+			if name != "" || (err != nil) != tc.wantErr {
+				t.Fatalf("got %q, %v", name, err)
+			}
+		})
+	}
+}
+
+func TestEnvironmentStartFailuresAreNotPolled(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(201)
+		w.Write([]byte(`{"environment":{"id":1},"failures":["client: no draft"]}`))
+	}))
+	defer server.Close()
+	client := Client{BaseURL: server.URL, Org: "acme"}
+	_, err := client.CreateEnvironment(t.Context(), "acme/sdk", "before", EnvironmentSpec{Script: "true"}, nil)
+	if err == nil || err.Error() != "builds did not start: client: no draft" {
+		t.Fatal(err)
+	}
+}

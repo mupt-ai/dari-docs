@@ -3,7 +3,9 @@
 package report
 
 import (
+	"cmp"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
@@ -83,12 +85,78 @@ type Report struct {
 	Tasks []string
 	Rows  []Row
 	// Failed are tasks the docs ablations could not build, with why.
-	Unbuilt map[string]string
+	Unbuilt   map[string]string
+	RunErrors []string
+}
+
+func validScore(score *float64) bool { return score != nil && *score >= 0 && *score <= 1 }
+
+// Match SelfBench eligibleTrial and trialScore. Older self-hosted deployments
+// can omit identity verification and pricing, but missing scores never count.
+func outcome(t selfbench.Trial, docs bool) Outcome {
+	score := t.Rewards["reward"]
+	if t.Rubric != nil && validScore(t.Rubric.Score) {
+		score = t.Rubric.Score
+	}
+	o := Outcome{CostUSD: t.APICostUSD}
+	switch {
+	case t.Error != "":
+		o.Error = t.Error
+	case t.Status != "completed":
+		o.Error = "the trial errored"
+	case !validScore(score):
+		o.Error = "the trial returned no valid score"
+	case docs && t.ModelVerified != nil && !*t.ModelVerified:
+		o.Error = "the model did not match"
+	case docs && t.CyberBlocked:
+		// A provider block can happen before the first priced, verified call.
+		if *score != 0 {
+			o.Error = "invalid score for a blocked trial"
+		}
+	case docs && t.ModelVerified == nil:
+		o.Error = "the model was not verified"
+	case docs && (o.CostUSD == nil || *o.CostUSD < 0 || math.IsNaN(*o.CostUSD) || math.IsInf(*o.CostUSD, 0)):
+		o.Error = "missing or invalid API cost"
+	}
+	if o.Error != "" {
+		return o
+	}
+	o.Scored = true
+	o.Passed = *score == 1
+	if t.Rubric != nil {
+		o.Passed = t.Rubric.Passed
+	}
+	if t.FailureSummary != nil {
+		o.Why = t.FailureSummary.Text
+	}
+	return o
+}
+
+// A condition identifies the side, not the setting. Never pair by a friendly
+// label alone: two catalog entries can share one.
+func setting(e selfbench.Evaluation) (key, label string) {
+	label = cmp.Or(e.ModelLabel, e.ModelName, e.Model)
+	id := cmp.Or(e.Model, e.ModelName, label)
+	if e.Model == "custom" && e.ModelName != "" {
+		id = e.ModelName
+	}
+	level := cmp.Or(e.Thinking, "default")
+	key = strings.Join([]string{id, level, e.Router.ID, e.Subagent.CatalogID}, "\x00")
+	if level != "default" {
+		label += " (" + level + ")"
+	}
+	if e.Router.ID != "" {
+		label += " · " + e.Router.ID
+	}
+	if e.Subagent.CatalogID != "" {
+		label += " + " + e.Subagent.CatalogID
+	}
+	return key, label
 }
 
 // Build groups evaluations' trials into rows. sideOf says which side an evaluation ran, or false
 // for one this check didn't start.
-func Build(tasks []selfbench.TaskRef, evaluations []selfbench.Evaluation, sideOf func(selfbench.Evaluation) (Side, bool)) Report {
+func Build(tasks []selfbench.TaskRef, evaluations []selfbench.Evaluation, sideOf func(selfbench.Evaluation) (Side, bool), docs bool) Report {
 	r := Report{Unbuilt: map[string]string{}}
 	for _, t := range tasks {
 		r.Tasks = append(r.Tasks, t.String())
@@ -101,31 +169,23 @@ func Build(tasks []selfbench.TaskRef, evaluations []selfbench.Evaluation, sideOf
 		if !ok {
 			continue
 		}
-		model := e.ModelLabel
-		if model == "" {
-			model = e.Model
+		identity, model := setting(e)
+		if e.Error != "" || e.Status == "failed" {
+			reason := cmp.Or(e.Error, "evaluation failed")
+			r.RunErrors = append(r.RunErrors, fmt.Sprintf("%s, evaluation %s: %s", model, e.ID, firstLine(reason)))
 		}
 		for _, t := range e.Trials {
 			if t.Status != "completed" && t.Status != "failed" {
 				continue
 			}
-			key := model + "\x00" + t.Harness
+			key := identity + "\x00" + t.Harness
 			row := rows[key]
 			if row == nil {
 				row = &Row{Model: model, Harness: t.Harness, Before: map[string]Outcome{}, After: map[string]Outcome{}}
 				rows[key] = row
 				order = append(order, key)
 			}
-			o := Outcome{Scored: t.Status == "completed", Passed: t.Status == "completed" && t.Passed(), CostUSD: t.APICostUSD}
-			if t.Status == "failed" {
-				o.Error = t.Error
-				if o.Error == "" {
-					o.Error = "the trial errored"
-				}
-			}
-			if t.FailureSummary != nil {
-				o.Why = t.FailureSummary.Text
-			}
+			o := outcome(t, docs)
 			// Later trials of a task (retries) replace earlier ones.
 			ref := selfbench.TaskRef{RunID: t.RunID, TaskID: t.TaskID}.String()
 			if side == Before {
@@ -136,8 +196,17 @@ func Build(tasks []selfbench.TaskRef, evaluations []selfbench.Evaluation, sideOf
 		}
 	}
 	sort.Strings(order)
+	labels := map[string]int{}
 	for _, key := range order {
-		r.Rows = append(r.Rows, *rows[key])
+		labels[rows[key].name()]++
+	}
+	for _, key := range order {
+		row := rows[key]
+		if labels[row.name()] > 1 {
+			id, _, _ := strings.Cut(key, "\x00")
+			row.Model += " [" + id + "]"
+		}
+		r.Rows = append(r.Rows, *row)
 	}
 	return r
 }
@@ -188,7 +257,7 @@ func (r Report) StillFailing() []Flip {
 
 // Errors are trials that errored instead of being scored.
 func (r Report) Errors() []string {
-	var out []string
+	out := append([]string(nil), r.RunErrors...)
 	for _, row := range r.Rows {
 		for _, t := range r.Tasks {
 			for _, side := range []struct {
@@ -228,7 +297,7 @@ func (r Report) Markdown(c Context) string {
 		verdict = "⚠️ The docs change made some tasks fail"
 	case len(r.Flips()) > 0:
 		verdict = "✅ The docs change fixed some tasks"
-	case paired < expected || len(r.Unbuilt) > 0:
+	case paired < expected || len(r.Unbuilt) > 0 || len(r.RunErrors) > 0:
 		verdict = "Inconclusive: no changes in the scored pairs, but some results are missing"
 	}
 	fmt.Fprintf(&b, "### dari-docs: %s\n\n", verdict)
@@ -274,7 +343,7 @@ func (r Report) Markdown(c Context) string {
 		b.WriteString("\n</details>\n\n")
 	}
 	if errs := r.Errors(); len(errs) > 0 {
-		fmt.Fprintf(&b, "<details><summary>Trials that errored and were not scored (%d)</summary>\n\n", len(errs))
+		fmt.Fprintf(&b, "<details><summary>Unscored trials and evaluation errors (%d)</summary>\n\n", len(errs))
 		for _, e := range errs {
 			fmt.Fprintf(&b, "- %s\n", e)
 		}

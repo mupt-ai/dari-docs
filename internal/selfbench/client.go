@@ -117,10 +117,11 @@ type Coverage struct {
 
 // Environment is a repo ablation.
 type Environment struct {
-	ID     int64    `json:"id"`
-	Name   string   `json:"name"`
-	Script string   `json:"script,omitempty"`
-	Tasks  Coverage `json:"tasks"`
+	ID                int64    `json:"id"`
+	Name              string   `json:"name"`
+	Script            string   `json:"script,omitempty"`
+	DocsArchiveSHA256 string   `json:"docsArchiveSha256,omitempty"`
+	Tasks             Coverage `json:"tasks"`
 }
 
 // EnvironmentTask is one task's build in an environment.
@@ -139,9 +140,28 @@ func (c *Client) Environments(ctx context.Context, repo string) ([]Environment, 
 	return out.Environments, err
 }
 
-// CreateEnvironment saves a repo ablation and starts building every approved task in it.
-func (c *Client) CreateEnvironment(ctx context.Context, repo, name, script string, generation json.RawMessage) (Environment, error) {
-	body := map[string]any{"environment": map[string]string{"name": name, "script": script}}
+// EnvironmentSpec is either a legacy script or a native docs snapshot.
+type EnvironmentSpec struct {
+	Script        string
+	Archive       []byte
+	ArchiveSHA256 string
+}
+
+func (s EnvironmentSpec) Key() string {
+	if s.Archive != nil {
+		return s.ArchiveSHA256
+	}
+	return s.Script
+}
+
+// CreateEnvironment starts building every approved task in the environment.
+func (c *Client) CreateEnvironment(ctx context.Context, repo, name string, spec EnvironmentSpec, generation json.RawMessage) (Environment, error) {
+	path := c.Repo(repo) + "/environments"
+	body := map[string]any{"environment": map[string]string{"name": name, "script": spec.Script}}
+	if spec.Archive != nil {
+		path += "/docs"
+		body = map[string]any{"name": name, "archive": spec.Archive, "archiveSha256": spec.ArchiveSHA256}
+	}
 	if len(generation) > 0 {
 		body["generation"] = generation
 	}
@@ -149,8 +169,14 @@ func (c *Client) CreateEnvironment(ctx context.Context, repo, name, script strin
 		Environment Environment `json:"environment"`
 		Failures    []string    `json:"failures"`
 	}
-	if err := c.do(ctx, http.MethodPost, c.Repo(repo)+"/environments", body, &out); err != nil {
+	if err := c.do(ctx, http.MethodPost, path, body, &out); err != nil {
 		return Environment{}, err
+	}
+	if len(out.Failures) > 0 {
+		return Environment{}, fmt.Errorf("builds did not start: %s", strings.Join(out.Failures, "; "))
+	}
+	if out.Environment.ID <= 0 {
+		return Environment{}, errors.New("SelfBench returned no environment ID")
 	}
 	return out.Environment, nil
 }
@@ -278,22 +304,26 @@ type FailureSummary struct {
 	Text string `json:"text"`
 }
 
-// Trial is one task run on one harness.
-type Trial struct {
-	RunID          string             `json:"runId"`
-	TaskID         string             `json:"taskId"`
-	Harness        string             `json:"harness"`
-	Status         string             `json:"status"`
-	Rewards        map[string]float64 `json:"rewards"`
-	Error          string             `json:"error,omitempty"`
-	FailureSummary *FailureSummary    `json:"failureSummary,omitempty"`
-	APICostUSD     *float64           `json:"apiCostUsd,omitempty"`
-	AgentTimedOut  bool               `json:"agentTimedOut,omitempty"`
-	CyberBlocked   bool               `json:"cyberBlocked,omitempty"`
+type Rubric struct {
+	Score  *float64 `json:"score"`
+	Passed bool     `json:"passed"`
 }
 
-// Passed is a scored trial whose tests passed.
-func (t Trial) Passed() bool { return t.Rewards["reward"] == 1 }
+// Trial is one task run on one harness.
+type Trial struct {
+	RunID          string              `json:"runId"`
+	TaskID         string              `json:"taskId"`
+	Harness        string              `json:"harness"`
+	Status         string              `json:"status"`
+	ModelVerified  *bool               `json:"modelVerified"`
+	Rubric         *Rubric             `json:"rubric"`
+	Rewards        map[string]*float64 `json:"rewards"`
+	Error          string              `json:"error,omitempty"`
+	FailureSummary *FailureSummary     `json:"failureSummary,omitempty"`
+	APICostUSD     *float64            `json:"apiCostUsd,omitempty"`
+	AgentTimedOut  bool                `json:"agentTimedOut,omitempty"`
+	CyberBlocked   bool                `json:"cyberBlocked,omitempty"`
+}
 
 // RunCondition is the condition an evaluation ran under.
 type RunCondition struct {
@@ -306,13 +336,21 @@ type RunCondition struct {
 
 // Evaluation is one model's run of a batch's tasks, with every trial.
 type Evaluation struct {
-	ID         string        `json:"id"`
-	Model      string        `json:"model"`
-	ModelLabel string        `json:"modelLabel"`
-	Status     string        `json:"status"`
-	Condition  *RunCondition `json:"condition,omitempty"`
-	Trials     []Trial       `json:"trials"`
-	Error      string        `json:"error,omitempty"`
+	ID         string `json:"id"`
+	Model      string `json:"model"`
+	ModelName  string `json:"modelName"`
+	ModelLabel string `json:"modelLabel"`
+	Status     string `json:"status"`
+	Thinking   string `json:"thinking"`
+	Router     struct {
+		ID string `json:"id"`
+	} `json:"router"`
+	Subagent struct {
+		CatalogID string `json:"catalogId"`
+	} `json:"subagent"`
+	Condition *RunCondition `json:"condition,omitempty"`
+	Trials    []Trial       `json:"trials"`
+	Error     string        `json:"error,omitempty"`
 }
 
 // Evaluation reads one evaluation.

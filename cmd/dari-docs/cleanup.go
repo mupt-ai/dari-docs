@@ -66,8 +66,12 @@ func runCleanup(ctx context.Context, o cleanupOptions) error {
 			fmt.Fprintln(os.Stderr, "dari-docs: reading pull request comments:", err)
 		}
 	}
+	exists, err := resolveDataset(ctx, sb, &cfg, repo)
+	if err != nil || !exists {
+		return err
+	}
 	dataset := cfg.Dataset(repo)
-	if comment != nil && comment.State.Comparison != "" && comment.State.Benchmark == cfg.Benchmark {
+	if comment != nil && comment.State.Comparison != "" && comment.State.Benchmark == cfg.TargetKey() {
 		if err := sb.CancelBatch(ctx, dataset, comment.State.Comparison); err != nil && !selfbench.IsStatus(err, 404) {
 			fmt.Fprintln(os.Stderr, "dari-docs: stopping batch:", err)
 		}

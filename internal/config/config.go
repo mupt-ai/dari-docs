@@ -48,6 +48,8 @@ type Config struct {
 	Repo string `json:"repo,omitempty"`
 	// Benchmark is the optional Custom Benchmarks slug to run instead of the GitHub repo dataset.
 	Benchmark string `json:"benchmark,omitempty"`
+	// DocsDataset is discovered per workspace, never written to the config.
+	DocsDataset string `json:"-"`
 	// Docs are git pathspecs for the files a docs check compares.
 	Docs []string `json:"docs,omitempty"`
 	// Models run on every task, before and after the docs change.
@@ -190,17 +192,44 @@ func SplitTask(ref string) (runID, taskID string, ok bool) {
 	return runID, taskID, ok && runID != "" && taskID != "" && !strings.Contains(taskID, "/")
 }
 
+// DocumentationReview recognizes both discovered targets and the pinned SelfBench
+// workflow. A custom benchmark named docs-* alone is not a native workflow.
+func (c Config) DocumentationReview() bool {
+	if c.DocsDataset != "" {
+		return true
+	}
+	return strings.HasPrefix(c.Benchmark, "docs-") && c.VerificationOnly()
+}
+
+func (c Config) VerificationOnly() bool {
+	var g struct {
+		VerificationOnly bool `json:"verificationOnly"`
+	}
+	return json.Unmarshal(c.Generation, &g) == nil && g.VerificationOnly
+}
+
 // Dataset returns the SelfBench scope that owns the tasks, environments, and runs.
 func (c Config) Dataset(repo string) string {
 	if c.Benchmark != "" {
 		return "evals/" + c.Benchmark
 	}
+	if c.DocsDataset != "" {
+		return c.DocsDataset
+	}
 	return repo
 }
 
-// AblationSource namespaces PR builds only when their target is a shared custom benchmark.
+// TargetKey scopes the batch ID stored in a PR comment to its dataset.
+func (c Config) TargetKey() string {
+	if c.DocsDataset != "" {
+		return strings.TrimPrefix(c.DocsDataset, "evals/")
+	}
+	return c.Benchmark
+}
+
+// AblationSource namespaces PR builds by source for eval datasets.
 func (c Config) AblationSource(repo string) string {
-	if c.Benchmark != "" {
+	if c.TargetKey() != "" {
 		return repo
 	}
 	return ""

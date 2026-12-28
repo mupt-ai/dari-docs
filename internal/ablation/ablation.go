@@ -51,7 +51,7 @@ func Script(s docsdiff.Snapshot) (string, error) {
 		b.WriteString("\n")
 	}
 	if len(write) > 0 {
-		archive, err := tarball(write)
+		archive, err := tarball(write, true)
 		if err != nil {
 			return "", err
 		}
@@ -92,7 +92,28 @@ func PRPrefix(source string, pr int) string {
 	return prefix + " "
 }
 
-func tarball(files []docsdiff.File) ([]byte, error) {
+// Archive packs the complete Documentation Review snapshot. The API accepts only
+// regular files, including an empty set when a PR removes all selected docs.
+func Archive(s docsdiff.Snapshot) ([]byte, error) {
+	var files []docsdiff.File
+	total := 0
+	for _, f := range s.Files {
+		if f.Absent {
+			continue
+		}
+		if err := checkPath(f.Path); err != nil {
+			return nil, err
+		}
+		total += len(f.Content)
+		if len(files) >= 4096 || len(f.Content) > 1<<20 || total > 12<<20 {
+			return nil, fmt.Errorf("narrow `docs`: Documentation Review accepts 4096 files, 1 MiB each and 12 MiB total")
+		}
+		files = append(files, f)
+	}
+	return tarball(files, false)
+}
+
+func tarball(files []docsdiff.File, includeDirs bool) ([]byte, error) {
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	var buf bytes.Buffer
 	gz, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
@@ -105,7 +126,7 @@ func tarball(files []docsdiff.File) ([]byte, error) {
 	for _, f := range files {
 		// Parents first, so any tar makes them.
 		var parents []string
-		for dir := path.Dir(f.Path); dir != "." && !dirs[dir]; dir = path.Dir(dir) {
+		for dir := path.Dir(f.Path); includeDirs && dir != "." && !dirs[dir]; dir = path.Dir(dir) {
 			parents = append([]string{dir}, parents...)
 			dirs[dir] = true
 		}
